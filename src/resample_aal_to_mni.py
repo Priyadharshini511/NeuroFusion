@@ -1,251 +1,261 @@
-# import os
-# import SimpleITK as sitk
-
-
-# # ================================================================
-# # RESAMPLE AAL ATLAS TO MNI152 2mm TEMPLATE
-# # ================================================================
-
-# print("=" * 70)
-# print("AAL ATLAS -> MNI152 2mm RESAMPLING")
-# print("=" * 70)
-
-
-# # ------------------------------------------------
-# # Paths
-# # ------------------------------------------------
-
-# atlas_path = (
-#     r"processed_data\smri\atlas\aal_SPM12"
-#     r"\aal\ROI_MNI_V4.nii"
-# )
-
-# mni_path = (
-#     r"processed_data\smri\mni"
-#     r"\mni152_template_2mm.nii.gz"
-# )
-
-# output_dir = r"processed_data\smri\atlas\aal_mni"
-
-# output_path = os.path.join(
-#     output_dir,
-#     "AAL_MNI152_2mm.nii.gz"
-# )
-
-# os.makedirs(output_dir, exist_ok=True)
-
-
-# # ------------------------------------------------
-# # Check files
-# # ------------------------------------------------
-
-# if not os.path.exists(atlas_path):
-#     raise FileNotFoundError(
-#         f"AAL atlas not found:\n{atlas_path}"
-#     )
-
-# if not os.path.exists(mni_path):
-#     raise FileNotFoundError(
-#         f"MNI template not found:\n{mni_path}"
-#     )
-
-
-# # ------------------------------------------------
-# # Load images
-# # ------------------------------------------------
-
-# print("\nLoading MNI template...")
-
-# mni = sitk.ReadImage(
-#     mni_path,
-#     sitk.sitkFloat32
-# )
-
-# print("MNI size     :", mni.GetSize())
-# print("MNI spacing  :", mni.GetSpacing())
-# print("MNI origin   :", mni.GetOrigin())
-# print("MNI direction:", mni.GetDirection())
-
-
-# print("\nLoading AAL atlas...")
-
-# atlas = sitk.ReadImage(
-#     atlas_path,
-#     sitk.sitkUInt16
-# )
-
-# print("AAL size     :", atlas.GetSize())
-# print("AAL spacing  :", atlas.GetSpacing())
-# print("AAL origin   :", atlas.GetOrigin())
-# print("AAL direction:", atlas.GetDirection())
-
-
-# # ------------------------------------------------
-# # Resample AAL atlas
-# # ------------------------------------------------
-
-# print("\nResampling AAL atlas to exact MNI grid...")
-# print("Interpolation: NEAREST NEIGHBOR")
-
-# resampled_atlas = sitk.Resample(
-#     atlas,
-#     mni,
-#     sitk.Transform(),
-#     sitk.sitkNearestNeighbor,
-#     0,
-#     sitk.sitkUInt16
-# )
-
-
-# # ------------------------------------------------
-# # Save
-# # ------------------------------------------------
-
-# sitk.WriteImage(
-#     resampled_atlas,
-#     output_path,
-#     useCompression=True
-# )
-
-# print("\nResampled atlas saved:")
-# print(output_path)
-
-
-# # ------------------------------------------------
-# # Verification
-# # ------------------------------------------------
-
-# check = sitk.ReadImage(
-#     output_path,
-#     sitk.sitkUInt16
-# )
-
-# print("\n" + "-" * 70)
-# print("RESAMPLED ATLAS VERIFICATION")
-# print("-" * 70)
-
-# print("Size      :", check.GetSize())
-# print("Spacing   :", check.GetSpacing())
-# print("Origin    :", check.GetOrigin())
-# print("Direction :", check.GetDirection())
-
-
-# # ------------------------------------------------
-# # Geometry verification
-# # ------------------------------------------------
-
-# size_ok = check.GetSize() == mni.GetSize()
-
-# spacing_ok = all(
-#     abs(a - b) < 1e-5
-#     for a, b in zip(
-#         check.GetSpacing(),
-#         mni.GetSpacing()
-#     )
-# )
-
-# origin_ok = all(
-#     abs(a - b) < 1e-3
-#     for a, b in zip(
-#         check.GetOrigin(),
-#         mni.GetOrigin()
-#     )
-# )
-
-# direction_ok = all(
-#     abs(a - b) < 1e-5
-#     for a, b in zip(
-#         check.GetDirection(),
-#         mni.GetDirection()
-#     )
-# )
-
-
-# print("\nGeometry checks:")
-
-# print("Size      :", "PASS" if size_ok else "FAIL")
-# print("Spacing   :", "PASS" if spacing_ok else "FAIL")
-# print("Origin    :", "PASS" if origin_ok else "FAIL")
-# print("Direction :", "PASS" if direction_ok else "FAIL")
-
-
-# # ------------------------------------------------
-# # Verify labels
-# # ------------------------------------------------
-
-# atlas_array = sitk.GetArrayViewFromImage(check)
-
-# unique_labels = sorted(
-#     int(x)
-#     for x in set(atlas_array.flatten())
-#     if x > 0
-# )
-
-# print("\nAtlas label verification:")
-# print("Non-zero ROI labels:", len(unique_labels))
-
-# if unique_labels:
-#     print("Minimum label:", unique_labels[0])
-#     print("Maximum label:", unique_labels[-1])
-
-
-# # ------------------------------------------------
-# # Final status
-# # ------------------------------------------------
-
-# print("\n" + "=" * 70)
-
-# if size_ok and spacing_ok and origin_ok and direction_ok:
-#     print("STATUS: AAL ATLAS SUCCESSFULLY MATCHES MNI GRID")
-#     print("Safe to proceed to ROI feature extraction.")
-# else:
-#     print("STATUS: GEOMETRY VERIFICATION FAILED")
-#     print("DO NOT extract features yet.")
-
-# print("=" * 70)
-
+# src\resample_aal_to_mni.py
 
 import os
-import SimpleITK as sitk
 import numpy as np
+import SimpleITK as sitk
 
 
 # ================================================================
-# RESAMPLE AAL ATLAS TO EXACT MNI152 2mm GRID
+# AAL ATLAS -> MNI152 2mm RESAMPLING
+#
+# Generic atlas-level preprocessing step.
+#
+# Input:
+#   Original AAL SPM12 atlas
+#
+# Output:
+#   AAL atlas resampled onto the project's MNI152 2mm grid
+#
+# Method:
+#   Nearest-neighbor interpolation
+#
+# Important:
+#   This script is independent of subject count / dataset ZIP.
 # ================================================================
+
 
 print("=" * 70)
 print("AAL ATLAS -> MNI152 2mm RESAMPLING")
 print("=" * 70)
 
 
-# ----------------------------------------------------------------
-# Paths
-# ----------------------------------------------------------------
+# ================================================================
+# PATHS
+# ================================================================
 
-ATLAS_PATH = (
+SOURCE_ATLAS = (
     r"processed_data\smri\atlas\aal_SPM12"
     r"\aal\ROI_MNI_V4.nii"
 )
 
-MNI_PATH = (
+MNI_TEMPLATE = (
     r"processed_data\smri\mni"
     r"\mni152_template_2mm.nii.gz"
 )
 
 OUTPUT_DIR = (
-    r"processed_data\smri\atlas\aal_mni"
+    r"processed_data\smri\atlas"
+    r"\aal_mni"
 )
 
-OUTPUT_PATH = os.path.join(
+OUTPUT_ATLAS = os.path.join(
     OUTPUT_DIR,
     "AAL_MNI152_2mm.nii.gz"
 )
 
 
-# ----------------------------------------------------------------
-# Create output directory
-# ----------------------------------------------------------------
+# ================================================================
+# EXPECTED AAL CONFIGURATION
+# ================================================================
+
+EXPECTED_ROIS = 116
+
+EXPECTED_LABELS = np.arange(
+    1,
+    EXPECTED_ROIS + 1,
+    dtype=np.int32
+)
+
+ATOL = 1e-5
+
+
+# ================================================================
+# HELPERS
+# ================================================================
+
+def geometry_matches(image_a, image_b, atol=1e-5):
+
+    return (
+        image_a.GetSize() == image_b.GetSize()
+        and np.allclose(
+            image_a.GetSpacing(),
+            image_b.GetSpacing(),
+            atol=atol
+        )
+        and np.allclose(
+            image_a.GetOrigin(),
+            image_b.GetOrigin(),
+            atol=atol
+        )
+        and np.allclose(
+            image_a.GetDirection(),
+            image_b.GetDirection(),
+            atol=atol
+        )
+    )
+
+
+def validate_atlas(
+    atlas,
+    expected_labels,
+    description
+):
+
+    print("\n" + "-" * 70)
+    print(f"VALIDATING {description}")
+    print("-" * 70)
+
+    data = sitk.GetArrayFromImage(atlas)
+
+    if data.size == 0:
+        raise ValueError(
+            f"{description} contains no voxels."
+        )
+
+    if not np.all(np.isfinite(data)):
+        raise ValueError(
+            f"{description} contains NaN or infinite values."
+        )
+
+    rounded = np.rint(data)
+
+    max_error = np.max(
+        np.abs(data - rounded)
+    )
+
+    print(
+        "Maximum integer deviation:",
+        max_error
+    )
+
+    if max_error > ATOL:
+        raise ValueError(
+            f"{description} contains non-integer labels."
+        )
+
+    positive_labels = np.unique(
+        rounded[rounded > 0]
+    ).astype(np.int32)
+
+    print(
+        "Positive labels:",
+        len(positive_labels)
+    )
+
+    print(
+        "Labels:",
+        positive_labels.tolist()
+    )
+
+    if not np.array_equal(
+        positive_labels,
+        expected_labels
+    ):
+        missing = sorted(
+            set(expected_labels.tolist())
+            - set(positive_labels.tolist())
+        )
+
+        unexpected = sorted(
+            set(positive_labels.tolist())
+            - set(expected_labels.tolist())
+        )
+
+        raise ValueError(
+            f"{description} label verification failed.\n"
+            f"Missing labels    : {missing}\n"
+            f"Unexpected labels : {unexpected}"
+        )
+
+    if np.any(data < 0):
+        raise ValueError(
+            f"{description} contains negative labels."
+        )
+
+    print(
+        f"{description} validation: PASS"
+    )
+
+    return True
+
+
+def validate_existing_output():
+
+    if not os.path.exists(OUTPUT_ATLAS):
+        return False
+
+    print("\nExisting AAL/MNI output detected.")
+    print("Validating existing output before reuse...")
+
+    try:
+
+        output_atlas = sitk.ReadImage(
+            OUTPUT_ATLAS,
+            sitk.sitkUInt16
+        )
+
+        if not geometry_matches(
+            output_atlas,
+            mni_template
+        ):
+            print(
+                "Existing output geometry is invalid."
+            )
+            return False
+
+        validate_atlas(
+            output_atlas,
+            EXPECTED_LABELS,
+            "EXISTING RESAMPLED AAL ATLAS"
+        )
+
+        print(
+            "\nExisting valid AAL/MNI atlas will be reused."
+        )
+
+        return True
+
+    except Exception as e:
+
+        print(
+            "\nExisting output failed validation:"
+        )
+        print(str(e))
+
+        return False
+
+
+# ================================================================
+# PATH CHECKS
+# ================================================================
+
+print("\n" + "-" * 70)
+print("PATH CONFIGURATION")
+print("-" * 70)
+
+print("Source AAL atlas:")
+print(SOURCE_ATLAS)
+
+print("\nMNI template:")
+print(MNI_TEMPLATE)
+
+print("\nOutput atlas:")
+print(OUTPUT_ATLAS)
+
+
+if not os.path.isfile(SOURCE_ATLAS):
+
+    raise FileNotFoundError(
+        f"\nSource AAL atlas not found:\n{SOURCE_ATLAS}"
+    )
+
+
+if not os.path.isfile(MNI_TEMPLATE):
+
+    raise FileNotFoundError(
+        f"\nMNI template not found:\n{MNI_TEMPLATE}"
+    )
+
 
 os.makedirs(
     OUTPUT_DIR,
@@ -253,344 +263,226 @@ os.makedirs(
 )
 
 
-# ----------------------------------------------------------------
-# Check input files
-# ----------------------------------------------------------------
+# ================================================================
+# LOAD MNI TEMPLATE
+# ================================================================
 
-print("\nChecking input files...")
+print("\n" + "=" * 70)
+print("LOADING MNI TEMPLATE")
+print("=" * 70)
 
-if not os.path.exists(ATLAS_PATH):
-    raise FileNotFoundError(
-        f"AAL atlas not found:\n{ATLAS_PATH}"
-    )
-
-if not os.path.exists(MNI_PATH):
-    raise FileNotFoundError(
-        f"MNI template not found:\n{MNI_PATH}"
-    )
-
-print("AAL atlas found:")
-print(ATLAS_PATH)
-
-print("\nMNI template found:")
-print(MNI_PATH)
-
-
-# ----------------------------------------------------------------
-# Load MNI template
-# ----------------------------------------------------------------
-
-print("\n" + "-" * 70)
-print("LOADING MNI152 TEMPLATE")
-print("-" * 70)
-
-mni = sitk.ReadImage(
-    MNI_PATH,
+mni_template = sitk.ReadImage(
+    MNI_TEMPLATE,
     sitk.sitkFloat32
 )
 
-print("MNI size      :", mni.GetSize())
-print("MNI spacing   :", mni.GetSpacing())
-print("MNI origin    :", mni.GetOrigin())
-print("MNI direction :", mni.GetDirection())
-
-
-# ----------------------------------------------------------------
-# Load AAL atlas
-# ----------------------------------------------------------------
-
-print("\n" + "-" * 70)
-print("LOADING AAL ATLAS")
-print("-" * 70)
-
-atlas = sitk.ReadImage(
-    ATLAS_PATH,
-    sitk.sitkUInt16
+mni_data = sitk.GetArrayFromImage(
+    mni_template
 )
 
-print("AAL size      :", atlas.GetSize())
-print("AAL spacing   :", atlas.GetSpacing())
-print("AAL origin    :", atlas.GetOrigin())
-print("AAL direction :", atlas.GetDirection())
+if not np.all(np.isfinite(mni_data)):
+
+    raise ValueError(
+        "MNI template contains NaN or infinite values."
+    )
 
 
-# ----------------------------------------------------------------
-# Inspect original labels
-# ----------------------------------------------------------------
+print("MNI size:")
+print(mni_template.GetSize())
 
-atlas_array = sitk.GetArrayFromImage(atlas)
+print(
+    "MNI spacing:",
+    mni_template.GetSpacing()
+)
 
-original_labels = np.unique(atlas_array)
+print(
+    "MNI origin:",
+    mni_template.GetOrigin()
+)
 
-original_labels = original_labels[
-    original_labels > 0
-]
-
-print("\nOriginal AAL labels:")
-print("Non-zero labels:", len(original_labels))
-
-if len(original_labels) > 0:
-    print("Minimum label :", int(original_labels.min()))
-    print("Maximum label :", int(original_labels.max()))
-    print("First labels  :", original_labels[:10])
-    print("Last labels   :", original_labels[-10:])
+print(
+    "MNI direction:",
+    mni_template.GetDirection()
+)
 
 
-# ----------------------------------------------------------------
-# Resample atlas
-# ----------------------------------------------------------------
+# ================================================================
+# REUSE VALID EXISTING OUTPUT
+# ================================================================
 
-print("\n" + "-" * 70)
+if validate_existing_output():
+
+    print("\n" + "=" * 70)
+    print("AAL RESAMPLING STATUS")
+    print("=" * 70)
+    print("STATUS: SUCCESS")
+    print("Existing valid atlas reused.")
+    print("=" * 70)
+
+    raise SystemExit(0)
+
+
+# ================================================================
+# LOAD SOURCE AAL ATLAS
+# ================================================================
+
+print("\n" + "=" * 70)
+print("LOADING SOURCE AAL ATLAS")
+print("=" * 70)
+
+source_atlas = sitk.ReadImage(
+    SOURCE_ATLAS,
+    sitk.sitkFloat32
+)
+
+print("Source size:")
+print(source_atlas.GetSize())
+
+print(
+    "Source spacing:",
+    source_atlas.GetSpacing()
+)
+
+print(
+    "Source origin:",
+    source_atlas.GetOrigin()
+)
+
+print(
+    "Source direction:",
+    source_atlas.GetDirection()
+)
+
+
+# ================================================================
+# VALIDATE SOURCE ATLAS
+# ================================================================
+
+validate_atlas(
+    source_atlas,
+    EXPECTED_LABELS,
+    "SOURCE AAL ATLAS"
+)
+
+
+# ================================================================
+# RESAMPLE
+# ================================================================
+
+print("\n" + "=" * 70)
 print("RESAMPLING AAL ATLAS")
-print("-" * 70)
+print("=" * 70)
 
-print("Target grid:")
-print("Size      :", mni.GetSize())
-print("Spacing   :", mni.GetSpacing())
-print("Origin    :", mni.GetOrigin())
-print("Direction :", mni.GetDirection())
+print("Interpolation: NEAREST NEIGHBOR")
+print("Reference grid: MNI152 2mm")
+print("Expected ROIs:", EXPECTED_ROIS)
 
-print("\nInterpolation:")
-print("NEAREST NEIGHBOR")
-
-print("\nResampling...")
 
 resampled_atlas = sitk.Resample(
-    atlas,
-    mni,
+    source_atlas,
+    mni_template,
     sitk.Transform(),
     sitk.sitkNearestNeighbor,
     0,
     sitk.sitkUInt16
 )
 
-print("Resampling completed.")
+
+# ================================================================
+# VALIDATE OUTPUT GEOMETRY
+# ================================================================
+
+if not geometry_matches(
+    resampled_atlas,
+    mni_template
+):
+
+    raise RuntimeError(
+        "Resampled AAL atlas does not match "
+        "the MNI template grid."
+    )
 
 
-# ----------------------------------------------------------------
-# Save resampled atlas
-# ----------------------------------------------------------------
+print("\nResampled geometry:")
+print("Size     :", resampled_atlas.GetSize())
+print("Spacing  :", resampled_atlas.GetSpacing())
+print("Origin   :", resampled_atlas.GetOrigin())
+print("Direction:", resampled_atlas.GetDirection())
+
+
+# ================================================================
+# VALIDATE RESAMPLED LABELS
+# ================================================================
+
+validate_atlas(
+    resampled_atlas,
+    EXPECTED_LABELS,
+    "RESAMPLED AAL ATLAS"
+)
+
+
+# ================================================================
+# SAVE
+# ================================================================
+
+print("\n" + "=" * 70)
+print("SAVING RESAMPLED AAL ATLAS")
+print("=" * 70)
 
 sitk.WriteImage(
     resampled_atlas,
-    OUTPUT_PATH,
+    OUTPUT_ATLAS,
     useCompression=True
 )
 
-print("\nResampled atlas saved:")
-print(OUTPUT_PATH)
+print(
+    "Saved:",
+    OUTPUT_ATLAS
+)
 
 
-# ----------------------------------------------------------------
-# Reload for verification
-# ----------------------------------------------------------------
+# ================================================================
+# RELOAD AND FINAL VALIDATION
+# ================================================================
 
-print("\n" + "-" * 70)
-print("VERIFYING RESAMPLED ATLAS")
-print("-" * 70)
+print("\n" + "=" * 70)
+print("FINAL OUTPUT VALIDATION")
+print("=" * 70)
 
-check = sitk.ReadImage(
-    OUTPUT_PATH,
+final_atlas = sitk.ReadImage(
+    OUTPUT_ATLAS,
     sitk.sitkUInt16
 )
 
-print("Output size      :", check.GetSize())
-print("Output spacing   :", check.GetSpacing())
-print("Output origin    :", check.GetOrigin())
-print("Output direction :", check.GetDirection())
-
-
-# ----------------------------------------------------------------
-# Geometry checks
-# ----------------------------------------------------------------
-
-size_ok = (
-    check.GetSize()
-    == mni.GetSize()
-)
-
-spacing_ok = np.allclose(
-    check.GetSpacing(),
-    mni.GetSpacing(),
-    atol=1e-5
-)
-
-origin_ok = np.allclose(
-    check.GetOrigin(),
-    mni.GetOrigin(),
-    atol=1e-3
-)
-
-direction_ok = np.allclose(
-    check.GetDirection(),
-    mni.GetDirection(),
-    atol=1e-5
-)
-
-
-print("\nGeometry checks:")
-
-print(
-    "Size      :",
-    "PASS" if size_ok else "FAIL"
-)
-
-print(
-    "Spacing   :",
-    "PASS" if spacing_ok else "FAIL"
-)
-
-print(
-    "Origin    :",
-    "PASS" if origin_ok else "FAIL"
-)
-
-print(
-    "Direction :",
-    "PASS" if direction_ok else "FAIL"
-)
-
-
-# ----------------------------------------------------------------
-# Verify labels after resampling
-# ----------------------------------------------------------------
-
-print("\n" + "-" * 70)
-print("VERIFYING ROI LABELS")
-print("-" * 70)
-
-resampled_array = sitk.GetArrayFromImage(
-    check
-)
-
-resampled_labels = np.unique(
-    resampled_array
-)
-
-resampled_labels = resampled_labels[
-    resampled_labels > 0
-]
-
-print(
-    "Non-zero labels after resampling:",
-    len(resampled_labels)
-)
-
-if len(resampled_labels) > 0:
-
-    print(
-        "Minimum label:",
-        int(resampled_labels.min())
-    )
-
-    print(
-        "Maximum label:",
-        int(resampled_labels.max())
-    )
-
-    print(
-        "First labels:",
-        resampled_labels[:10]
-    )
-
-    print(
-        "Last labels :",
-        resampled_labels[-10:]
-    )
-
-
-# ----------------------------------------------------------------
-# Compare original and resampled labels
-# ----------------------------------------------------------------
-
-original_set = set(
-    int(x)
-    for x in original_labels
-)
-
-resampled_set = set(
-    int(x)
-    for x in resampled_labels
-)
-
-missing_labels = sorted(
-    original_set - resampled_set
-)
-
-preserved_labels = sorted(
-    original_set & resampled_set
-)
-
-
-print("\nLabel preservation:")
-
-print(
-    "Original ROI labels  :",
-    len(original_set)
-)
-
-print(
-    "Preserved ROI labels :",
-    len(preserved_labels)
-)
-
-print(
-    "Missing ROI labels   :",
-    len(missing_labels)
-)
-
-if missing_labels:
-    print(
-        "Missing labels:",
-        missing_labels
-    )
-else:
-    print(
-        "All original ROI labels were preserved."
-    )
-
-
-# ----------------------------------------------------------------
-# Final status
-# ----------------------------------------------------------------
-
-print("\n" + "=" * 70)
-print("FINAL AAL RESAMPLING STATUS")
-print("=" * 70)
-
-if (
-    size_ok
-    and spacing_ok
-    and origin_ok
-    and direction_ok
-    and len(resampled_labels) > 0
-    and len(missing_labels) == 0
+if not geometry_matches(
+    final_atlas,
+    mni_template
 ):
 
-    print(
-        "STATUS: SUCCESS"
+    raise RuntimeError(
+        "Saved AAL atlas geometry does not match MNI template."
     )
 
-    print(
-        "AAL atlas now matches the exact MNI152 2mm grid."
-    )
 
-    print(
-        "All original non-zero ROI labels were preserved."
-    )
+validate_atlas(
+    final_atlas,
+    EXPECTED_LABELS,
+    "SAVED AAL ATLAS"
+)
 
-    print(
-        "\nSafe to proceed to AAL ROI feature extraction."
-    )
 
-else:
+# ================================================================
+# FINAL STATUS
+# ================================================================
 
-    print(
-        "STATUS: VERIFICATION FAILED"
-    )
+print("\n" + "=" * 70)
+print("AAL RESAMPLING STATUS")
+print("=" * 70)
 
-    print(
-        "DO NOT extract ROI features yet."
-    )
+print("STATUS: SUCCESS")
+print("AAL labels verified:", EXPECTED_ROIS)
+print("MNI grid verified: PASS")
+print("Nearest-neighbor interpolation: PASS")
+print("Output verified after saving: PASS")
 
 print("=" * 70)

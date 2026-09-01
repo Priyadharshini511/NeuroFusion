@@ -1,1112 +1,1125 @@
+# src\check_aal_5e_echo_consistency.py
+
 import os
 import numpy as np
 import pandas as pd
 
 
 # ================================================================
-# COBRE MPRAGE 5-ECHO AAL sMRI ECHO CONSISTENCY QC
+# AAL 5-ECHO FEATURE CONSISTENCY QC
+#
+# Generic, manifest-driven analysis of the extracted AAL feature
+# matrix.
+#
+# Checks:
+#   1. Current subjects exactly match the selection manifest
+#   2. Exactly 5 echoes per subject
+#   3. Exactly 116 AAL ROI features
+#   4. One row per subject/echo
+#   5. No duplicate subject/echo pairs
+#   6. No missing subject/echo pairs
+#   7. No unexpected subjects/echoes
+#   8. No missing/non-finite feature values
+#
+# Descriptive echo analysis:
+#   - Mean / SD by echo
+#   - Subject-wise echo variability
+#   - ROI-wise echo variability
+#   - Coefficient of variation
+#   - Relative range
+#   - Echo correlations
+#   - Mean absolute differences
+#
+# IMPORTANT:
+#   Echo variability/correlation is DESCRIPTIVE.
+#   It is NOT used as an automatic rejection threshold.
+#
+# This script does not modify the feature matrix.
 # ================================================================
 
+
 print("=" * 70)
-print("COBRE MPRAGE 5-ECHO AAL sMRI ECHO CONSISTENCY QC")
+print("AAL 5-ECHO FEATURE CONSISTENCY QC")
 print("=" * 70)
 
 
-# ----------------------------------------------------------------
-# Paths
-# ----------------------------------------------------------------
+# ================================================================
+# PATHS
+# ================================================================
 
-INPUT_FILE = (
-    r"processed_data\smri\features\aal_5e"
+FEATURE_MATRIX = (
+    r"processed_data\smri"
+    r"\features\aal_5e"
     r"\COBRE_MPRAGE_5E_AAL_sMRI_features.csv"
 )
 
-OUTPUT_DIR = (
-    r"processed_data\smri\features\aal_5e"
+MANIFEST_PATH = (
+    r"processed_data\smri"
+    r"\mprage_selection"
+    r"\mprage_selection_manifest.csv"
 )
 
+QC_DIR = (
+    r"processed_data\smri"
+    r"\qc_aal_5e"
+)
+
+SUMMARY_CSV = os.path.join(
+    QC_DIR,
+    "aal_5e_echo_consistency_summary.csv"
+)
+
+SUBJECT_STATS_CSV = os.path.join(
+    QC_DIR,
+    "aal_5e_subject_echo_variability.csv"
+)
+
+ROI_STATS_CSV = os.path.join(
+    QC_DIR,
+    "aal_5e_roi_echo_variability.csv"
+)
+
+CORRELATION_CSV = os.path.join(
+    QC_DIR,
+    "aal_5e_echo_correlations.csv"
+)
+
+ECHO_MEAN_DIFF_CSV = os.path.join(
+    QC_DIR,
+    "aal_5e_echo_mean_differences.csv"
+)
+
+
+# ================================================================
+# CONFIGURATION
+# ================================================================
+
+EXPECTED_ECHOES = [1, 2, 3, 4, 5]
+
+EXPECTED_ROIS = 116
+
+ID_COLUMN = "subject_id"
+ECHO_COLUMN = "echo"
+
+FEATURE_PREFIX = "sMRI_AAL_"
+
+
+# ================================================================
+# HELPERS
+# ================================================================
+
+def get_selected_subjects():
+
+    if not os.path.isfile(
+        MANIFEST_PATH
+    ):
+
+        raise FileNotFoundError(
+            f"Selection manifest not found:\n{MANIFEST_PATH}"
+        )
+
+    manifest = pd.read_csv(
+        MANIFEST_PATH
+    )
+
+    required_columns = {
+        "subject_id",
+        "selection_status"
+    }
+
+    missing = (
+        required_columns
+        - set(manifest.columns)
+    )
+
+    if missing:
+
+        raise ValueError(
+            "Manifest is missing required columns: "
+            f"{sorted(missing)}"
+        )
+
+    selected = manifest[
+        manifest["selection_status"]
+        .astype(str)
+        .str.upper()
+        .eq("SELECTED")
+    ].copy()
+
+    if selected.empty:
+
+        raise ValueError(
+            "No SELECTED subjects found in manifest."
+        )
+
+    subjects = (
+        selected["subject_id"]
+        .astype(str)
+        .str.strip()
+    )
+
+    if subjects.eq("").any():
+
+        raise ValueError(
+            "Manifest contains empty subject IDs."
+        )
+
+    if subjects.duplicated().any():
+
+        duplicates = sorted(
+            subjects[
+                subjects.duplicated()
+            ].unique()
+        )
+
+        raise ValueError(
+            "Duplicate SELECTED subjects found: "
+            f"{duplicates}"
+        )
+
+    return sorted(
+        subjects.unique()
+    )
+
+
+def numeric_feature_columns(
+    dataframe
+):
+
+    feature_columns = [
+        column
+        for column in dataframe.columns
+        if str(column).startswith(
+            FEATURE_PREFIX
+        )
+    ]
+
+    return feature_columns
+
+
+# ================================================================
+# PREPARE QC DIRECTORY
+# ================================================================
+
 os.makedirs(
-    OUTPUT_DIR,
+    QC_DIR,
     exist_ok=True
 )
 
 
-# ----------------------------------------------------------------
-# Expected configuration
-# ----------------------------------------------------------------
+# ================================================================
+# LOAD MANIFEST
+# ================================================================
 
-EXPECTED_SUBJECTS = 15
-EXPECTED_ECHOES = 5
-EXPECTED_ROIS = 116
+print("\n" + "=" * 70)
+print("LOADING CURRENT SUBJECT COHORT")
+print("=" * 70)
+
+subjects = get_selected_subjects()
+
+expected_subject_count = len(
+    subjects
+)
+
+expected_rows = (
+    expected_subject_count
+    * len(EXPECTED_ECHOES)
+)
+
+print(
+    "Selected subjects:",
+    expected_subject_count
+)
+
+print(
+    "Expected rows:",
+    expected_rows
+)
 
 
 # ================================================================
-# LOAD DATA
+# LOAD FEATURE MATRIX
 # ================================================================
 
-print("\n" + "-" * 70)
-print("LOADING 5-ECHO FEATURE MATRIX")
-print("-" * 70)
+print("\n" + "=" * 70)
+print("LOADING AAL FEATURE MATRIX")
+print("=" * 70)
 
-print("\nInput:")
-print(INPUT_FILE)
-
-
-if not os.path.exists(INPUT_FILE):
+if not os.path.isfile(
+    FEATURE_MATRIX
+):
 
     raise FileNotFoundError(
-        f"Feature matrix not found:\n{INPUT_FILE}"
+        f"Feature matrix not found:\n{FEATURE_MATRIX}"
     )
-
 
 df = pd.read_csv(
-    INPUT_FILE
+    FEATURE_MATRIX
+)
+
+print(
+    "Matrix shape:",
+    df.shape
 )
 
 
-print("\nData shape:")
-print(df.shape)
-
-
 # ================================================================
-# IDENTIFY FEATURE COLUMNS
+# BASIC COLUMN VALIDATION
 # ================================================================
 
-metadata_columns = [
-    "subject_id",
-    "echo"
-]
+print("\n" + "=" * 70)
+print("COLUMN VALIDATION")
+print("=" * 70)
 
+required_columns = {
+    ID_COLUMN,
+    ECHO_COLUMN
+}
 
-for column in metadata_columns:
+missing_required = (
+    required_columns
+    - set(df.columns)
+)
 
-    if column not in df.columns:
+if missing_required:
 
-        raise ValueError(
-            f"Required column missing: {column}"
-        )
-
-
-feature_columns = [
-    column
-    for column in df.columns
-    if column not in metadata_columns
-]
-
-
-if len(feature_columns) != EXPECTED_ROIS:
-
-    raise ValueError(
-        f"Expected {EXPECTED_ROIS} ROI features, "
-        f"found {len(feature_columns)}."
+    raise RuntimeError(
+        "Missing required columns: "
+        f"{sorted(missing_required)}"
     )
 
 
-print("\nSubjects:")
-print(
-    df["subject_id"].nunique()
+feature_columns = numeric_feature_columns(
+    df
 )
 
-
-print("Echoes:")
 print(
-    sorted(df["echo"].unique())
-)
-
-
-print("AAL ROIs:")
-print(
+    "AAL feature columns:",
     len(feature_columns)
 )
 
+if len(feature_columns) != EXPECTED_ROIS:
 
-# ================================================================
-# NUMERIC CONVERSION
-# ================================================================
-
-features = df[
-    feature_columns
-].apply(
-    pd.to_numeric,
-    errors="coerce"
-)
-
-
-if features.isna().sum().sum() != 0:
-
-    raise ValueError(
-        "Feature matrix contains NaN values."
-    )
-
-
-feature_array = features.to_numpy(
-    dtype=float
-)
-
-
-if not np.isfinite(
-    feature_array
-).all():
-
-    raise ValueError(
-        "Feature matrix contains non-finite values."
+    raise RuntimeError(
+        "Incorrect number of AAL feature columns.\n"
+        f"Expected: {EXPECTED_ROIS}\n"
+        f"Found   : {len(feature_columns)}"
     )
 
 
 # ================================================================
-# ECHO MEAN / STD
+# FEATURE NAME VALIDATION
+# ================================================================
+
+if len(
+    set(feature_columns)
+) != len(feature_columns):
+
+    raise RuntimeError(
+        "Duplicate feature names detected."
+    )
+
+
+invalid_feature_names = [
+    column
+    for column in feature_columns
+    if not str(column).startswith(
+        FEATURE_PREFIX
+    )
+]
+
+if invalid_feature_names:
+
+    raise RuntimeError(
+        "Invalid feature names detected: "
+        f"{invalid_feature_names}"
+    )
+
+
+# ================================================================
+# ROW COUNT
 # ================================================================
 
 print("\n" + "=" * 70)
-print("GLOBAL ECHO CONSISTENCY")
+print("ROW COUNT VALIDATION")
 print("=" * 70)
 
+if len(df) != expected_rows:
 
-echo_summary = []
+    raise RuntimeError(
+        "Incorrect feature matrix row count.\n"
+        f"Expected: {expected_rows}\n"
+        f"Found   : {len(df)}"
+    )
+
+print(
+    "Row count: PASS"
+)
 
 
-for echo in range(
-    1,
-    EXPECTED_ECHOES + 1
-):
+# ================================================================
+# SUBJECT ID VALIDATION
+# ================================================================
 
-    echo_features = features[
-        df["echo"] == echo
+print("\n" + "=" * 70)
+print("SUBJECT VALIDATION")
+print("=" * 70)
+
+df[ID_COLUMN] = (
+    df[ID_COLUMN]
+    .astype(str)
+    .str.strip()
+)
+
+if df[ID_COLUMN].eq("").any():
+
+    raise RuntimeError(
+        "Empty subject IDs found in feature matrix."
+    )
+
+
+matrix_subjects = set(
+    df[ID_COLUMN]
+)
+
+manifest_subjects = set(
+    subjects
+)
+
+missing_subjects = sorted(
+    manifest_subjects
+    - matrix_subjects
+)
+
+unexpected_subjects = sorted(
+    matrix_subjects
+    - manifest_subjects
+)
+
+
+print(
+    "Subjects in matrix:",
+    len(matrix_subjects)
+)
+
+print(
+    "Subjects in manifest:",
+    len(manifest_subjects)
+)
+
+
+if missing_subjects:
+
+    raise RuntimeError(
+        "Subjects missing from feature matrix: "
+        f"{missing_subjects}"
+    )
+
+
+if unexpected_subjects:
+
+    raise RuntimeError(
+        "Unexpected subjects in feature matrix: "
+        f"{unexpected_subjects}"
+    )
+
+
+print(
+    "Manifest ↔ matrix subject matching: PASS"
+)
+
+
+# ================================================================
+# ECHO VALIDATION
+# ================================================================
+
+print("\n" + "=" * 70)
+print("ECHO VALIDATION")
+print("=" * 70)
+
+try:
+
+    df[ECHO_COLUMN] = (
+        pd.to_numeric(
+            df[ECHO_COLUMN],
+            errors="raise"
+        )
+        .astype(int)
+    )
+
+except Exception as e:
+
+    raise RuntimeError(
+        f"Echo column is not valid integer data: {e}"
+    )
+
+
+observed_echoes = sorted(
+    df[ECHO_COLUMN].unique()
+)
+
+print(
+    "Observed echoes:",
+    observed_echoes
+)
+
+print(
+    "Expected echoes:",
+    EXPECTED_ECHOES
+)
+
+
+if observed_echoes != EXPECTED_ECHOES:
+
+    raise RuntimeError(
+        "Feature matrix does not contain exactly "
+        "echoes 1-5."
+    )
+
+
+# ================================================================
+# SUBJECT/ECHO PAIR VALIDATION
+# ================================================================
+
+print("\n" + "=" * 70)
+print("SUBJECT/ECHO PAIR VALIDATION")
+print("=" * 70)
+
+expected_pairs = {
+    (
+        subject,
+        echo
+    )
+    for subject in subjects
+    for echo in EXPECTED_ECHOES
+}
+
+actual_pairs = set(
+    zip(
+        df[ID_COLUMN],
+        df[ECHO_COLUMN]
+    )
+)
+
+missing_pairs = sorted(
+    expected_pairs
+    - actual_pairs
+)
+
+unexpected_pairs = sorted(
+    actual_pairs
+    - expected_pairs
+)
+
+duplicate_count = int(
+    df.duplicated(
+        subset=[
+            ID_COLUMN,
+            ECHO_COLUMN
+        ]
+    ).sum()
+)
+
+
+if missing_pairs:
+
+    raise RuntimeError(
+        "Missing subject/echo pairs: "
+        f"{missing_pairs}"
+    )
+
+
+if unexpected_pairs:
+
+    raise RuntimeError(
+        "Unexpected subject/echo pairs: "
+        f"{unexpected_pairs}"
+    )
+
+
+if duplicate_count != 0:
+
+    raise RuntimeError(
+        "Duplicate subject/echo rows detected: "
+        f"{duplicate_count}"
+    )
+
+
+print(
+    "All subject/echo pairs present: PASS"
+)
+
+print(
+    "Duplicate subject/echo rows: 0"
+)
+
+
+# ================================================================
+# MISSING / NON-FINITE FEATURE VALUES
+# ================================================================
+
+print("\n" + "=" * 70)
+print("FEATURE VALUE VALIDATION")
+print("=" * 70)
+
+missing_feature_values = int(
+    df[
+        feature_columns
+    ].isna().sum().sum()
+)
+
+if missing_feature_values != 0:
+
+    raise RuntimeError(
+        "Missing feature values detected: "
+        f"{missing_feature_values}"
+    )
+
+
+feature_matrix = df[
+    feature_columns
+].to_numpy(
+    dtype=np.float64
+)
+
+nonfinite_count = int(
+    np.sum(
+        ~np.isfinite(
+            feature_matrix
+        )
+    )
+)
+
+if nonfinite_count != 0:
+
+    raise RuntimeError(
+        "Non-finite feature values detected: "
+        f"{nonfinite_count}"
+    )
+
+
+print(
+    "Missing feature values: 0"
+)
+
+print(
+    "Non-finite feature values: 0"
+)
+
+
+# ================================================================
+# ECHO-WISE GLOBAL DESCRIPTIVE STATISTICS
+# ================================================================
+
+print("\n" + "=" * 70)
+print("GLOBAL ECHO DESCRIPTIVE STATISTICS")
+print("=" * 70)
+
+global_echo_rows = []
+
+for echo in EXPECTED_ECHOES:
+
+    subset = df[
+        df[ECHO_COLUMN] == echo
     ]
 
-
-    echo_array = echo_features.to_numpy(
-        dtype=float
+    values = subset[
+        feature_columns
+    ].to_numpy(
+        dtype=np.float64
     )
 
-
-    row = {
-
-        "echo": echo,
-
-        "subjects": len(echo_features),
-
-        "global_min":
-            np.min(echo_array),
-
-        "global_max":
-            np.max(echo_array),
-
-        "global_mean":
-            np.mean(echo_array),
-
-        "global_std":
-            np.std(echo_array)
-
-    }
-
-
-    echo_summary.append(
-        row
+    global_echo_rows.append(
+        {
+            "echo": echo,
+            "rows": len(subset),
+            "mean": float(
+                np.mean(values)
+            ),
+            "std": float(
+                np.std(values)
+            ),
+            "min": float(
+                np.min(values)
+            ),
+            "max": float(
+                np.max(values)
+            )
+        }
     )
 
-
-    print("\n" + "-" * 70)
-
-    print(
-        f"ECHO {echo}"
-    )
-
-    print("-" * 70)
-
-    print(
-        "Subjects:",
-        len(echo_features)
-    )
-
-    print(
-        "Minimum:",
-        row["global_min"]
-    )
-
-    print(
-        "Maximum:",
-        row["global_max"]
-    )
-
-    print(
-        "Mean:",
-        row["global_mean"]
-    )
-
-    print(
-        "Std:",
-        row["global_std"]
-    )
-
-
-echo_summary_df = pd.DataFrame(
-    echo_summary
-)
-
-
-echo_summary_path = os.path.join(
-    OUTPUT_DIR,
-    "echo_global_statistics.csv"
-)
-
-
-echo_summary_df.to_csv(
-    echo_summary_path,
-    index=False
-)
-
-
-print(
-    "\nEcho global statistics saved:"
+global_echo_df = pd.DataFrame(
+    global_echo_rows
 )
 
 print(
-    echo_summary_path
+    global_echo_df.to_string(
+        index=False
+    )
 )
 
 
 # ================================================================
-# SUBJECT × ROI × ECHO ANALYSIS
+# SUBJECT-WISE ECHO VARIABILITY
 # ================================================================
 
 print("\n" + "=" * 70)
-print("SUBJECT-LEVEL ECHO CONSISTENCY")
+print("SUBJECT-WISE ECHO VARIABILITY")
 print("=" * 70)
 
-
-subjects = sorted(
-    df["subject_id"].unique()
-)
-
-
-if len(subjects) != EXPECTED_SUBJECTS:
-
-    raise ValueError(
-        f"Expected {EXPECTED_SUBJECTS} subjects, "
-        f"found {len(subjects)}."
-    )
-
-
-# ----------------------------------------------------------------
-# Store statistics
-# ----------------------------------------------------------------
-
-subject_consistency_rows = []
-
-
-roi_consistency_rows = []
-
-
-# ================================================================
-# SUBJECT-LEVEL ANALYSIS
-# ================================================================
+subject_rows = []
 
 for subject in subjects:
 
     subject_df = df[
-        df["subject_id"] == subject
-    ].copy()
-
-
-    # ------------------------------------------------------------
-    # Verify exactly five echoes
-    # ------------------------------------------------------------
-
-    echoes = sorted(
-        subject_df["echo"].unique()
+        df[ID_COLUMN] == subject
+    ].sort_values(
+        ECHO_COLUMN
     )
 
-
-    if echoes != [1, 2, 3, 4, 5]:
-
-        raise ValueError(
-            f"{subject} does not contain echoes 1-5."
-        )
-
-
-    # ------------------------------------------------------------
-    # Subject feature matrix
-    # ------------------------------------------------------------
-
-    subject_features = (
-        subject_df
-        .sort_values("echo")
-        [feature_columns]
-        .to_numpy(dtype=float)
+    values = subject_df[
+        feature_columns
+    ].to_numpy(
+        dtype=np.float64
     )
 
-
-    # Shape should be 5 × 116
-
-    if subject_features.shape != (
-        EXPECTED_ECHOES,
+    if values.shape != (
+        len(EXPECTED_ECHOES),
         EXPECTED_ROIS
     ):
 
-        raise ValueError(
-            f"Unexpected shape for {subject}: "
-            f"{subject_features.shape}"
+        raise RuntimeError(
+            f"{subject}: unexpected echo/ROI shape "
+            f"{values.shape}"
         )
 
-
-    # ------------------------------------------------------------
-    # Across-echo statistics
-    # ------------------------------------------------------------
-
-    roi_mean = np.mean(
-        subject_features,
-        axis=0
+    echo_means = np.mean(
+        values,
+        axis=1
     )
 
-
-    roi_std = np.std(
-        subject_features,
-        axis=0
+    overall_mean = float(
+        np.mean(echo_means)
     )
 
-
-    roi_min = np.min(
-        subject_features,
-        axis=0
+    overall_std = float(
+        np.std(echo_means)
     )
 
-
-    roi_max = np.max(
-        subject_features,
-        axis=0
-    )
-
-
-    # ------------------------------------------------------------
-    # Coefficient of variation
-    # ------------------------------------------------------------
-
-    absolute_mean = np.abs(
-        roi_mean
-    )
-
-
-    roi_cv = np.divide(
-        roi_std,
-        absolute_mean,
-        out=np.zeros_like(roi_std),
-        where=absolute_mean > 1e-12
-    )
-
-
-    # ------------------------------------------------------------
-    # Relative range
-    # ------------------------------------------------------------
-
-    roi_range = (
-        roi_max - roi_min
-    )
-
-
-    roi_relative_range = np.divide(
-        roi_range,
-        absolute_mean,
-        out=np.zeros_like(roi_range),
-        where=absolute_mean > 1e-12
-    )
-
-
-    # ------------------------------------------------------------
-    # Subject-level summary
-    # ------------------------------------------------------------
-
-    subject_row = {
-
-        "subject_id": subject,
-
-        "mean_echo_std":
-            np.mean(roi_std),
-
-        "median_echo_std":
-            np.median(roi_std),
-
-        "maximum_echo_std":
-            np.max(roi_std),
-
-        "mean_echo_cv":
-            np.mean(roi_cv),
-
-        "median_echo_cv":
-            np.median(roi_cv),
-
-        "maximum_echo_cv":
-            np.max(roi_cv),
-
-        "mean_relative_range":
-            np.mean(roi_relative_range),
-
-        "maximum_relative_range":
-            np.max(roi_relative_range)
-
-    }
-
-
-    subject_consistency_rows.append(
-        subject_row
-    )
-
-
-    # ------------------------------------------------------------
-    # ROI-level rows for this subject
-    # ------------------------------------------------------------
-
-    for i, roi_name in enumerate(
-        feature_columns
-    ):
-
-        roi_consistency_rows.append({
-
-            "subject_id":
-                subject,
-
-            "roi":
-                roi_name,
-
-            "mean_across_echoes":
-                roi_mean[i],
-
-            "std_across_echoes":
-                roi_std[i],
-
-            "cv_across_echoes":
-                roi_cv[i],
-
-            "range_across_echoes":
-                roi_range[i],
-
-            "relative_range":
-                roi_relative_range[i]
-
-        })
-
-
-# ================================================================
-# SAVE SUBJECT CONSISTENCY
-# ================================================================
-
-subject_consistency_df = pd.DataFrame(
-    subject_consistency_rows
-)
-
-
-subject_consistency_path = os.path.join(
-    OUTPUT_DIR,
-    "subject_echo_consistency.csv"
-)
-
-
-subject_consistency_df.to_csv(
-    subject_consistency_path,
-    index=False
-)
-
-
-print("\nSubject-level consistency saved:")
-
-print(
-    subject_consistency_path
-)
-
-
-# ================================================================
-# SAVE ROI CONSISTENCY
-# ================================================================
-
-roi_consistency_df = pd.DataFrame(
-    roi_consistency_rows
-)
-
-
-roi_consistency_path = os.path.join(
-    OUTPUT_DIR,
-    "roi_echo_consistency.csv"
-)
-
-
-roi_consistency_df.to_csv(
-    roi_consistency_path,
-    index=False
-)
-
-
-print("\nROI-level consistency saved:")
-
-print(
-    roi_consistency_path
-)
-
-
-# ================================================================
-# ROI-WISE GLOBAL CONSISTENCY
-# ================================================================
-
-print("\n" + "=" * 70)
-print("ROI-WISE ECHO CONSISTENCY")
-print("=" * 70)
-
-
-roi_global = (
-    roi_consistency_df
-    .groupby("roi")
-    .agg(
-
-        mean_echo_std=(
-            "std_across_echoes",
-            "mean"
-        ),
-
-        median_echo_std=(
-            "std_across_echoes",
-            "median"
-        ),
-
-        maximum_echo_std=(
-            "std_across_echoes",
-            "max"
-        ),
-
-        mean_echo_cv=(
-            "cv_across_echoes",
-            "mean"
-        ),
-
-        median_echo_cv=(
-            "cv_across_echoes",
-            "median"
-        ),
-
-        maximum_echo_cv=(
-            "cv_across_echoes",
-            "max"
-        ),
-
-        mean_relative_range=(
-            "relative_range",
-            "mean"
-        ),
-
-        maximum_relative_range=(
-            "relative_range",
-            "max"
+    if abs(overall_mean) > 1e-12:
+
+        cv_percent = (
+            overall_std
+            / abs(overall_mean)
+            * 100.0
         )
 
+    else:
+
+        cv_percent = np.nan
+
+    relative_range_percent = (
+        (
+            np.max(echo_means)
+            - np.min(echo_means)
+        )
+        / max(
+            abs(overall_mean),
+            1e-12
+        )
+        * 100.0
     )
-    .reset_index()
+
+    subject_rows.append(
+        {
+            "subject_id": subject,
+            "echo_mean_mean": overall_mean,
+            "echo_mean_std": overall_std,
+            "cv_percent": cv_percent,
+            "relative_range_percent":
+                relative_range_percent
+        }
+    )
+
+subject_stats_df = pd.DataFrame(
+    subject_rows
 )
 
-
-roi_global_path = os.path.join(
-    OUTPUT_DIR,
-    "aal_roi_echo_consistency.csv"
-)
-
-
-roi_global.to_csv(
-    roi_global_path,
+subject_stats_df.to_csv(
+    SUBJECT_STATS_CSV,
     index=False
 )
 
 
 print(
-    "\nGlobal ROI consistency saved:"
-)
-
-print(
-    roi_global_path
+    "Saved:",
+    SUBJECT_STATS_CSV
 )
 
 
 # ================================================================
-# PRINT GLOBAL CONSISTENCY SUMMARY
-# ================================================================
-
-print("\n" + "-" * 70)
-print("GLOBAL CONSISTENCY SUMMARY")
-print("-" * 70)
-
-
-print(
-    "\nMean of subject-level mean echo STD:"
-)
-
-print(
-    subject_consistency_df[
-        "mean_echo_std"
-    ].mean()
-)
-
-
-print(
-    "\nMaximum subject-level mean echo STD:"
-)
-
-print(
-    subject_consistency_df[
-        "mean_echo_std"
-    ].max()
-)
-
-
-print(
-    "\nMean subject-level echo CV:"
-)
-
-print(
-    subject_consistency_df[
-        "mean_echo_cv"
-    ].mean()
-)
-
-
-print(
-    "\nMaximum subject-level echo CV:"
-)
-
-print(
-    subject_consistency_df[
-        "mean_echo_cv"
-    ].max()
-)
-
-
-# ================================================================
-# IDENTIFY HIGHEST-VARIABILITY ROIS
+# ROI-WISE ECHO VARIABILITY
 # ================================================================
 
 print("\n" + "=" * 70)
-print("HIGHEST ECHO-VARIABILITY ROIs")
+print("ROI-WISE ECHO VARIABILITY")
 print("=" * 70)
 
+roi_rows = []
 
-top_rois = (
-    roi_global
-    .sort_values(
-        "mean_echo_cv",
-        ascending=False
-    )
-    .head(10)
-)
-
-
-print(
-    "\nTop 10 ROIs by mean echo CV:"
-)
-
-
-print(
-    top_rois[
-        [
-            "roi",
-            "mean_echo_cv",
-            "maximum_echo_cv",
-            "mean_echo_std"
-        ]
-    ]
-    .to_string(
-        index=False
-    )
-)
-
-
-# ================================================================
-# LOWEST-VARIABILITY ROIS
-# ================================================================
-
-print("\n" + "=" * 70)
-print("LOWEST ECHO-VARIABILITY ROIs")
-print("=" * 70)
-
-
-lowest_rois = (
-    roi_global
-    .sort_values(
-        "mean_echo_cv",
-        ascending=True
-    )
-    .head(10)
-)
-
-
-print(
-    "\n10 most consistent ROIs by mean echo CV:"
-)
-
-
-print(
-    lowest_rois[
-        [
-            "roi",
-            "mean_echo_cv",
-            "maximum_echo_cv",
-            "mean_echo_std"
-        ]
-    ]
-    .to_string(
-        index=False
-    )
-)
-
-
-# ================================================================
-# ECHO CORRELATION
-# ================================================================
-
-print("\n" + "=" * 70)
-print("ECHO-TO-ECHO CORRELATION")
-print("=" * 70)
-
-
-# ----------------------------------------------------------------
-# Create subject/ROI matrix for each echo
-# ----------------------------------------------------------------
-
-echo_matrices = {}
-
-
-for echo in range(
-    1,
-    EXPECTED_ECHOES + 1
+for roi_index, roi_name in enumerate(
+    feature_columns
 ):
 
-    echo_df = (
-        df[
-            df["echo"] == echo
-        ]
-        .sort_values("subject_id")
+    values = df[
+        roi_name
+    ].to_numpy(
+        dtype=np.float64
     )
 
+    echo_means = []
 
-    echo_matrices[echo] = (
-        echo_df[
-            feature_columns
-        ]
-        .to_numpy(dtype=float)
-        .reshape(-1)
+    for echo in EXPECTED_ECHOES:
+
+        echo_values = df.loc[
+            df[ECHO_COLUMN] == echo,
+            roi_name
+        ].to_numpy(
+            dtype=np.float64
+        )
+
+        echo_means.append(
+            float(
+                np.mean(
+                    echo_values
+                )
+            )
+        )
+
+    echo_means = np.asarray(
+        echo_means,
+        dtype=np.float64
     )
 
+    mean_value = float(
+        np.mean(echo_means)
+    )
 
-# ----------------------------------------------------------------
-# Correlation matrix
-# ----------------------------------------------------------------
+    std_value = float(
+        np.std(echo_means)
+    )
+
+    if abs(mean_value) > 1e-12:
+
+        cv_percent = (
+            std_value
+            / abs(mean_value)
+            * 100.0
+        )
+
+    else:
+
+        cv_percent = np.nan
+
+    relative_range_percent = (
+        (
+            np.max(echo_means)
+            - np.min(echo_means)
+        )
+        / max(
+            abs(mean_value),
+            1e-12
+        )
+        * 100.0
+    )
+
+    roi_rows.append(
+        {
+            "roi_index": roi_index + 1,
+            "feature_name": roi_name,
+            "mean_across_echoes":
+                mean_value,
+            "std_across_echoes":
+                std_value,
+            "cv_percent":
+                cv_percent,
+            "relative_range_percent":
+                relative_range_percent
+        }
+    )
+
+roi_stats_df = pd.DataFrame(
+    roi_rows
+)
+
+roi_stats_df.to_csv(
+    ROI_STATS_CSV,
+    index=False
+)
+
+
+print(
+    "Saved:",
+    ROI_STATS_CSV
+)
+
+
+# ================================================================
+# ECHO CORRELATIONS
+# ================================================================
+
+print("\n" + "=" * 70)
+print("ECHO CORRELATIONS")
+print("=" * 70)
+
+wide_echo_matrix = {}
+
+for echo in EXPECTED_ECHOES:
+
+    subset = df[
+        df[ECHO_COLUMN] == echo
+    ].copy()
+
+    subset = subset.sort_values(
+        ID_COLUMN
+    )
+
+    wide_echo_matrix[
+        echo
+    ] = subset[
+        feature_columns
+    ].to_numpy(
+        dtype=np.float64
+    ).reshape(-1)
+
 
 correlation_matrix = np.zeros(
     (
-        EXPECTED_ECHOES,
-        EXPECTED_ECHOES
+        len(EXPECTED_ECHOES),
+        len(EXPECTED_ECHOES)
     ),
-    dtype=float
+    dtype=np.float64
 )
 
 
-for i in range(
+for i, echo_i in enumerate(
     EXPECTED_ECHOES
 ):
 
-    for j in range(
+    for j, echo_j in enumerate(
         EXPECTED_ECHOES
     ):
 
-        correlation_matrix[i, j] = np.corrcoef(
-            echo_matrices[i + 1],
-            echo_matrices[j + 1]
-        )[0, 1]
+        x = wide_echo_matrix[
+            echo_i
+        ]
+
+        y = wide_echo_matrix[
+            echo_j
+        ]
+
+        if i == j:
+
+            correlation = 1.0
+
+        else:
+
+            if (
+                np.std(x) == 0
+                or np.std(y) == 0
+            ):
+
+                correlation = np.nan
+
+            else:
+
+                correlation = float(
+                    np.corrcoef(
+                        x,
+                        y
+                    )[0, 1]
+                )
+
+        correlation_matrix[
+            i,
+            j
+        ] = correlation
 
 
 correlation_df = pd.DataFrame(
     correlation_matrix,
     index=[
-        f"echo_{i}"
-        for i in range(1, 6)
+        f"echo{e}"
+        for e in EXPECTED_ECHOES
     ],
     columns=[
-        f"echo_{i}"
-        for i in range(1, 6)
+        f"echo{e}"
+        for e in EXPECTED_ECHOES
     ]
 )
-
-
-correlation_path = os.path.join(
-    OUTPUT_DIR,
-    "echo_correlation_matrix.csv"
-)
-
 
 correlation_df.to_csv(
-    correlation_path
+    CORRELATION_CSV
 )
 
 
 print(
-    "\nEcho correlation matrix:"
-)
-
-
-print(
-    correlation_df.to_string()
-)
-
-
-print(
-    "\nCorrelation matrix saved:"
+    correlation_df
 )
 
 print(
-    correlation_path
+    "\nSaved:",
+    CORRELATION_CSV
 )
 
 
 # ================================================================
-# ADJACENT ECHO CORRELATIONS
-# ================================================================
-
-print("\n" + "-" * 70)
-print("ADJACENT ECHO CORRELATIONS")
-print("-" * 70)
-
-
-adjacent_correlations = []
-
-
-for echo in range(
-    1,
-    EXPECTED_ECHOES
-):
-
-    correlation = correlation_matrix[
-        echo - 1,
-        echo
-    ]
-
-
-    adjacent_correlations.append(
-        correlation
-    )
-
-
-    print(
-        f"Echo {echo} vs Echo {echo + 1}: "
-        f"{correlation:.6f}"
-    )
-
-
-mean_adjacent_correlation = np.mean(
-    adjacent_correlations
-)
-
-
-minimum_adjacent_correlation = np.min(
-    adjacent_correlations
-)
-
-
-print(
-    "\nMean adjacent echo correlation:"
-)
-
-print(
-    mean_adjacent_correlation
-)
-
-
-print(
-    "\nMinimum adjacent echo correlation:"
-)
-
-print(
-    minimum_adjacent_correlation
-)
-
-
-# ================================================================
-# ECHO MEAN DIFFERENCE
+# ECHO MEAN ABSOLUTE DIFFERENCES
 # ================================================================
 
 print("\n" + "=" * 70)
-print("ECHO MEAN DIFFERENCE")
+print("ECHO MEAN ABSOLUTE DIFFERENCES")
 print("=" * 70)
 
+difference_rows = []
 
-echo_means = (
-    df.groupby("echo")[
-        feature_columns
-    ]
-    .mean()
-)
-
-
-echo_mean_difference = []
-
-
-for echo in range(
-    1,
+for i, echo_i in enumerate(
     EXPECTED_ECHOES
 ):
 
-    difference = np.mean(
-        np.abs(
-            echo_means.loc[echo + 1]
-            -
-            echo_means.loc[echo]
-        )
-    )
+    for echo_j in EXPECTED_ECHOES[
+        i + 1:
+    ]:
 
-
-    echo_mean_difference.append(
-        difference
-    )
-
-
-    print(
-        f"Echo {echo} -> Echo {echo + 1}: "
-        f"{difference:.8f}"
-    )
-
-
-# ================================================================
-# SAVE ECHO MEAN TABLE
-# ================================================================
-
-echo_means_path = os.path.join(
-    OUTPUT_DIR,
-    "echo_roi_means.csv"
-)
-
-
-echo_means.to_csv(
-    echo_means_path
-)
-
-
-print(
-    "\nEcho ROI mean table saved:"
-)
-
-print(
-    echo_means_path
-)
-
-
-# ================================================================
-# FINAL QC SUMMARY
-# ================================================================
-
-print("\n" + "=" * 70)
-print("5-ECHO CONSISTENCY QC SUMMARY")
-print("=" * 70)
-
-
-print(
-    "\nSubjects analyzed:",
-    len(subjects)
-)
-
-
-print(
-    "Echoes analyzed:",
-    EXPECTED_ECHOES
-)
-
-
-print(
-    "AAL ROIs analyzed:",
-    EXPECTED_ROIS
-)
-
-
-print(
-    "Subject-level consistency rows:",
-    len(subject_consistency_df)
-)
-
-
-print(
-    "ROI-level consistency rows:",
-    len(roi_consistency_df)
-)
-
-
-print(
-    "\nMean adjacent echo correlation:",
-    f"{mean_adjacent_correlation:.6f}"
-)
-
-
-print(
-    "Minimum adjacent echo correlation:",
-    f"{minimum_adjacent_correlation:.6f}"
-)
-
-
-print(
-    "\nMean subject echo CV:",
-    f"{subject_consistency_df['mean_echo_cv'].mean():.6f}"
-)
-
-
-print(
-    "Maximum subject echo CV:",
-    f"{subject_consistency_df['mean_echo_cv'].max():.6f}"
-)
-
-
-# ================================================================
-# BASIC INTEGRITY CHECKS
-# ================================================================
-
-integrity_pass = True
-
-
-if len(subject_consistency_df) != EXPECTED_SUBJECTS:
-
-    print(
-        "\nFAIL: Incorrect number of subject consistency rows."
-    )
-
-    integrity_pass = False
-
-
-if len(roi_consistency_df) != (
-    EXPECTED_SUBJECTS * EXPECTED_ROIS
-):
-
-    print(
-        "\nFAIL: Incorrect number of ROI consistency rows."
-    )
-
-    integrity_pass = False
-
-
-if not np.isfinite(
-    correlation_matrix
-).all():
-
-    print(
-        "\nFAIL: Invalid echo correlation values."
-    )
-
-    integrity_pass = False
-
-
-if not np.isfinite(
-    roi_global[
-        [
-            "mean_echo_std",
-            "mean_echo_cv"
+        x = wide_echo_matrix[
+            echo_i
         ]
-    ].to_numpy()
-).all():
 
-    print(
-        "\nFAIL: Invalid ROI consistency statistics."
+        y = wide_echo_matrix[
+            echo_j
+        ]
+
+        absolute_difference = (
+            np.abs(
+                x - y
+            )
+        )
+
+        difference_rows.append(
+            {
+                "echo_a": echo_i,
+                "echo_b": echo_j,
+                "mean_absolute_difference":
+                    float(
+                        np.mean(
+                            absolute_difference
+                        )
+                    ),
+                "median_absolute_difference":
+                    float(
+                        np.median(
+                            absolute_difference
+                        )
+                    ),
+                "max_absolute_difference":
+                    float(
+                        np.max(
+                            absolute_difference
+                        )
+                    )
+            }
+        )
+
+
+difference_df = pd.DataFrame(
+    difference_rows
+)
+
+difference_df.to_csv(
+    ECHO_MEAN_DIFF_CSV,
+    index=False
+)
+
+
+print(
+    difference_df.to_string(
+        index=False
     )
+)
 
-    integrity_pass = False
+print(
+    "\nSaved:",
+    ECHO_MEAN_DIFF_CSV
+)
+
+
+# ================================================================
+# SUMMARY
+# ================================================================
+
+summary_rows = [
+    {
+        "check": "selected_subjects",
+        "value": expected_subject_count
+    },
+    {
+        "check": "expected_rows",
+        "value": expected_rows
+    },
+    {
+        "check": "actual_rows",
+        "value": len(df)
+    },
+    {
+        "check": "expected_echoes",
+        "value": "1,2,3,4,5"
+    },
+    {
+        "check": "expected_aal_rois",
+        "value": EXPECTED_ROIS
+    },
+    {
+        "check": "actual_aal_rois",
+        "value": len(feature_columns)
+    },
+    {
+        "check": "duplicate_subject_echo_rows",
+        "value": duplicate_count
+    },
+    {
+        "check": "missing_feature_values",
+        "value": missing_feature_values
+    },
+    {
+        "check": "nonfinite_feature_values",
+        "value": nonfinite_count
+    },
+    {
+        "check": "missing_subjects",
+        "value": len(missing_subjects)
+    },
+    {
+        "check": "unexpected_subjects",
+        "value": len(unexpected_subjects)
+    },
+    {
+        "check": "missing_subject_echo_pairs",
+        "value": len(missing_pairs)
+    },
+    {
+        "check": "unexpected_subject_echo_pairs",
+        "value": len(unexpected_pairs)
+    }
+]
+
+summary_df = pd.DataFrame(
+    summary_rows
+)
+
+summary_df.to_csv(
+    SUMMARY_CSV,
+    index=False
+)
 
 
 # ================================================================
@@ -1114,77 +1127,76 @@ if not np.isfinite(
 # ================================================================
 
 print("\n" + "=" * 70)
+print("AAL 5-ECHO CONSISTENCY QC SUMMARY")
+print("=" * 70)
 
-
-if integrity_pass:
-
-    print(
-        "STATUS: SUCCESS"
-    )
-
-    print("=" * 70)
-
-    print(
-        "\n5-echo AAL consistency analysis completed."
-    )
-
-    print(
-        "\nThe five echoes were analyzed independently "
-        "without prematurely averaging them."
-    )
-
-    print(
-        "\nGenerated QC files:"
-    )
-
-    print(
-        "  1. echo_global_statistics.csv"
-    )
-
-    print(
-        "  2. subject_echo_consistency.csv"
-    )
-
-    print(
-        "  3. roi_echo_consistency.csv"
-    )
-
-    print(
-        "  4. aal_roi_echo_consistency.csv"
-    )
-
-    print(
-        "  5. echo_correlation_matrix.csv"
-    )
-
-    print(
-        "  6. echo_roi_means.csv"
-    )
-
-    print(
-        "\nDo NOT choose the final echo-combination strategy "
-        "from assumptions alone."
-    )
-
-    print(
-        "Use the QC results to determine the next step."
-    )
-
-else:
-
-    print(
-        "STATUS: CHECK REQUIRED"
-    )
-
-    print("=" * 70)
-
-    print(
-        "\nOne or more integrity checks failed."
-    )
-
-
-print("\n" + "=" * 70)
 print(
-    "5-ECHO AAL ECHO CONSISTENCY QC COMPLETED"
+    "Subjects:",
+    expected_subject_count
 )
+
+print(
+    "Rows:",
+    len(df),
+    "/",
+    expected_rows
+)
+
+print(
+    "AAL ROIs:",
+    len(feature_columns),
+    "/",
+    EXPECTED_ROIS
+)
+
+print(
+    "Duplicate subject/echo rows:",
+    duplicate_count
+)
+
+print(
+    "Missing feature values:",
+    missing_feature_values
+)
+
+print(
+    "Non-finite feature values:",
+    nonfinite_count
+)
+
+print(
+    "Missing subject/echo pairs:",
+    len(missing_pairs)
+)
+
+print(
+    "Unexpected subject/echo pairs:",
+    len(unexpected_pairs)
+)
+
+print(
+    "\nSummary:",
+    SUMMARY_CSV
+)
+
+
+# ================================================================
+# FINAL INTERPRETATION
+# ================================================================
+#
+# The integrity checks above are pass/fail.
+#
+# Echo variability, CV, relative range and correlation are
+# descriptive statistics only. They do not automatically reject
+# subjects, echoes or ROIs.
+# ================================================================
+
+print(
+    "\nSTATUS: AUTOMATED INTEGRITY QC PASS"
+)
+
+print(
+    "Echo variability statistics are descriptive only."
+)
+
 print("=" * 70)

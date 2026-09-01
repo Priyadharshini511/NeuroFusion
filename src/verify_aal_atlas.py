@@ -1,1226 +1,819 @@
-# # import os
-# # import SimpleITK as sitk
-# # import numpy as np
+# src\verify_aal_atlas.py
 
-
-# # # ================================================================
-# # # AAL ATLAS VERIFICATION
-# # # ================================================================
-
-# # MNI_PATH = r"processed_data\smri\mni\mni152_template_2mm.nii.gz"
-
-# # AAL_FILES = [
-# #     r"processed_data\smri\atlas\aal_SPM12\aal\ROI_MNI_V4.nii",
-# #     r"processed_data\smri\atlas\aal_SPM12\aal\atlas\AAL.nii"
-# # ]
-
-
-# # print("=" * 70)
-# # print("AAL ATLAS / MNI GEOMETRY VERIFICATION")
-# # print("=" * 70)
-
-
-# # # ------------------------------------------------
-# # # Load MNI template
-# # # ------------------------------------------------
-
-# # mni = sitk.ReadImage(MNI_PATH)
-
-# # print("\nMNI TEMPLATE")
-# # print("-" * 70)
-# # print("Size      :", mni.GetSize())
-# # print("Spacing   :", mni.GetSpacing())
-# # print("Origin    :", mni.GetOrigin())
-# # print("Direction :", mni.GetDirection())
-
-
-# # # ------------------------------------------------
-# # # Check each atlas
-# # # ------------------------------------------------
-
-# # for atlas_path in AAL_FILES:
-
-# #     print("\n" + "=" * 70)
-# #     print("ATLAS:", os.path.basename(atlas_path))
-# #     print("=" * 70)
-
-# #     if not os.path.exists(atlas_path):
-# #         print("FILE NOT FOUND")
-# #         continue
-
-# #     atlas = sitk.ReadImage(
-# #         atlas_path,
-# #         sitk.sitkInt32
-# #     )
-
-# #     print("Size      :", atlas.GetSize())
-# #     print("Spacing   :", atlas.GetSpacing())
-# #     print("Origin    :", atlas.GetOrigin())
-# #     print("Direction :", atlas.GetDirection())
-
-# #     # --------------------------------------------
-# #     # Geometry comparison
-# #     # --------------------------------------------
-
-# #     size_match = atlas.GetSize() == mni.GetSize()
-
-# #     spacing_match = np.allclose(
-# #         atlas.GetSpacing(),
-# #         mni.GetSpacing(),
-# #         atol=1e-5
-# #     )
-
-# #     origin_match = np.allclose(
-# #         atlas.GetOrigin(),
-# #         mni.GetOrigin(),
-# #         atol=1e-3
-# #     )
-
-# #     direction_match = np.allclose(
-# #         atlas.GetDirection(),
-# #         mni.GetDirection(),
-# #         atol=1e-5
-# #     )
-
-# #     print("\nGeometry comparison:")
-# #     print("Size      :", "MATCH" if size_match else "DIFFERENT")
-# #     print("Spacing   :", "MATCH" if spacing_match else "DIFFERENT")
-# #     print("Origin    :", "MATCH" if origin_match else "DIFFERENT")
-# #     print("Direction :", "MATCH" if direction_match else "DIFFERENT")
-
-# #     # --------------------------------------------
-# #     # Label information
-# #     # --------------------------------------------
-
-# #     arr = sitk.GetArrayFromImage(atlas)
-
-# #     labels = np.unique(arr)
-
-# #     labels = labels[labels != 0]
-
-# #     print("\nAtlas label information:")
-# #     print("Number of non-zero labels:", len(labels))
-
-# #     if len(labels) > 0:
-# #         print("Minimum label:", int(labels.min()))
-# #         print("Maximum label:", int(labels.max()))
-
-# #         print("First labels:", labels[:10])
-# #         print("Last labels :", labels[-10:])
-
-# #     # --------------------------------------------
-# #     # Final status
-# #     # --------------------------------------------
-
-# #     if (
-# #         size_match
-# #         and spacing_match
-# #         and origin_match
-# #         and direction_match
-# #     ):
-# #         print("\n>>> STATUS: AAL IS ALREADY IN MNI TEMPLATE GEOMETRY")
-# #     else:
-# #         print("\n>>> STATUS: AAL GEOMETRY DOES NOT MATCH MNI")
-# #         print(">>> DO NOT extract features yet.")
-
-
-# # print("\n" + "=" * 70)
-# # print("AAL VERIFICATION COMPLETED")
-# # print("=" * 70)
-
-# from pathlib import Path
-
-# import nibabel as nib
-# import numpy as np
-
-
-# # ============================================================
-# # PATHS
-# # ============================================================
-
-# MNI_TEMPLATE = Path(
-#     r"processed_data\smri\mni\mni152_template_2mm.nii.gz"
-# )
-
-# AAL_ATLAS = Path(
-#     r"processed_data\smri\atlas\aal_mni\AAL_MNI152_2mm.nii.gz"
-# )
-
-# REGISTERED_MRI = Path(
-#     r"processed_data\smri\registered\A00028408_mni.nii.gz"
-# )
-
-
-# print("=" * 70)
-# print("COBRE AAL MNI152 2mm ATLAS VERIFICATION")
-# print("=" * 70)
-
-
-# # ============================================================
-# # CHECK FILES
-# # ============================================================
-
-# print("\n" + "-" * 70)
-# print("CHECKING INPUT FILES")
-# print("-" * 70)
-
-# for name, path in [
-#     ("MNI template", MNI_TEMPLATE),
-#     ("AAL atlas", AAL_ATLAS),
-#     ("Registered MRI", REGISTERED_MRI),
-# ]:
-
-#     if path.exists():
-#         print(f"{name:20s}: FOUND")
-#         print(f"  {path}")
-#     else:
-#         print(f"{name:20s}: NOT FOUND")
-#         print(f"  {path}")
-#         raise FileNotFoundError(path)
-
-
-# # ============================================================
-# # LOAD IMAGES
-# # ============================================================
-
-# print("\n" + "-" * 70)
-# print("LOADING IMAGES")
-# print("-" * 70)
-
-# mni_img = nib.load(MNI_TEMPLATE)
-# aal_img = nib.load(AAL_ATLAS)
-# mri_img = nib.load(REGISTERED_MRI)
-
-# mni = mni_img.get_fdata()
-# aal = aal_img.get_fdata()
-# mri = mri_img.get_fdata()
-
-# print("\nMNI template:")
-# print("  Shape      :", mni.shape)
-# print("  Voxel size :", mni_img.header.get_zooms()[:3])
-
-# print("\nAAL atlas:")
-# print("  Shape      :", aal.shape)
-# print("  Voxel size :", aal_img.header.get_zooms()[:3])
-
-# print("\nRegistered MRI:")
-# print("  Shape      :", mri.shape)
-# print("  Voxel size :", mri_img.header.get_zooms()[:3])
-
-
-# # ============================================================
-# # GEOMETRY CHECK
-# # ============================================================
-
-# print("\n" + "=" * 70)
-# print("GEOMETRY VERIFICATION")
-# print("=" * 70)
-
-
-# shape_mni_aal = mni.shape == aal.shape
-# spacing_mni_aal = np.allclose(
-#     mni_img.header.get_zooms()[:3],
-#     aal_img.header.get_zooms()[:3],
-#     atol=1e-5
-# )
-
-# affine_mni_aal = np.allclose(
-#     mni_img.affine,
-#     aal_img.affine,
-#     atol=1e-4
-# )
-
-
-# shape_mni_mri = mni.shape == mri.shape
-# spacing_mni_mri = np.allclose(
-#     mni_img.header.get_zooms()[:3],
-#     mri_img.header.get_zooms()[:3],
-#     atol=1e-5
-# )
-
-# affine_mni_mri = np.allclose(
-#     mni_img.affine,
-#     mri_img.affine,
-#     atol=1e-4
-# )
-
-
-# print("\nMNI vs AAL:")
-# print("  Shape match     :", "PASS" if shape_mni_aal else "FAIL")
-# print("  Voxel size match:", "PASS" if spacing_mni_aal else "FAIL")
-# print("  Affine match    :", "PASS" if affine_mni_aal else "FAIL")
-
-
-# print("\nMNI vs Registered MRI:")
-# print("  Shape match     :", "PASS" if shape_mni_mri else "FAIL")
-# print("  Voxel size match:", "PASS" if spacing_mni_mri else "FAIL")
-# print("  Affine match    :", "PASS" if affine_mni_mri else "FAIL")
-
-
-# # ============================================================
-# # AAL LABEL CHECK
-# # ============================================================
-
-# print("\n" + "=" * 70)
-# print("AAL LABEL VERIFICATION")
-# print("=" * 70)
-
-# finite = np.isfinite(aal)
-
-# print("\nNaN values :", np.isnan(aal).sum())
-# print("Inf values :", np.isinf(aal).sum())
-
-# if not finite.all():
-#     print("\nSTATUS: FAIL")
-#     print("AAL atlas contains NaN or Inf values.")
-#     raise ValueError("Invalid AAL atlas values.")
-
-
-# # Atlas labels should be integer-valued.
-# rounded = np.rint(aal)
-
-# integer_difference = np.abs(aal - rounded)
-
-# max_integer_error = integer_difference.max()
-
-# print("\nMaximum deviation from integer:",
-#       max_integer_error)
-
-# integer_labels = max_integer_error < 1e-5
-
-# print(
-#     "Integer label check:",
-#     "PASS" if integer_labels else "FAIL"
-# )
-
-
-# # ============================================================
-# # LABEL STATISTICS
-# # ============================================================
-
-# print("\n" + "-" * 70)
-# print("AAL LABEL STATISTICS")
-# print("-" * 70)
-
-# aal_int = rounded.astype(np.int32)
-
-# unique_labels, counts = np.unique(aal_int, return_counts=True)
-
-# print("\nTotal unique values:", len(unique_labels))
-
-# print("Minimum label:", unique_labels.min())
-# print("Maximum label:", unique_labels.max())
-
-# print("\nFirst 20 labels:")
-# print(unique_labels[:20])
-
-# print("\nLast 20 labels:")
-# print(unique_labels[-20:])
-
-
-# # Background
-# background_voxels = np.count_nonzero(aal_int == 0)
-
-# # Non-background
-# atlas_voxels = np.count_nonzero(aal_int > 0)
-
-# print("\nBackground voxels :", f"{background_voxels:,}")
-# print("Atlas voxels      :", f"{atlas_voxels:,}")
-
-
-# # ============================================================
-# # NON-ZERO LABEL CHECK
-# # ============================================================
-
-# positive_labels = unique_labels[unique_labels > 0]
-
-# if len(positive_labels) > 0:
-
-#     print("\nNumber of positive labels:",
-#           len(positive_labels))
-
-#     print(
-#         "Positive label range:",
-#         positive_labels.min(),
-#         "to",
-#         positive_labels.max()
-#     )
-
-# else:
-
-#     print("\nWARNING: No positive AAL labels found.")
-
-
-# # ============================================================
-# # MRI / AAL OVERLAP CHECK
-# # ============================================================
-
-# print("\n" + "=" * 70)
-# print("MRI / AAL SPACE OVERLAP CHECK")
-# print("=" * 70)
-
-# mri_nonzero = mri != 0
-# aal_nonzero = aal_int > 0
-
-# overlap = np.count_nonzero(
-#     mri_nonzero & aal_nonzero
-# )
-
-# print("\nMRI non-zero voxels:",
-#       f"{np.count_nonzero(mri_nonzero):,}")
-
-# print("AAL non-background voxels:",
-#       f"{np.count_nonzero(aal_nonzero):,}")
-
-# print("MRI/AAL overlapping voxels:",
-#       f"{overlap:,}")
-
-
-# if overlap > 0:
-#     overlap_status = "PASS"
-# else:
-#     overlap_status = "FAIL"
-
-# print("\nMRI/AAL overlap check:", overlap_status)
-
-
-# # ============================================================
-# # FINAL STATUS
-# # ============================================================
-
-# print("\n" + "=" * 70)
-# print("FINAL AAL ATLAS VERIFICATION")
-# print("=" * 70)
-
-
-# all_pass = (
-#     shape_mni_aal
-#     and spacing_mni_aal
-#     and affine_mni_aal
-#     and shape_mni_mri
-#     and spacing_mni_mri
-#     and affine_mni_mri
-#     and finite.all()
-#     and integer_labels
-#     and overlap > 0
-# )
-
-
-# print("\nGeometry MNI/AAL       :",
-#       "PASS" if shape_mni_aal
-#       and spacing_mni_aal
-#       and affine_mni_aal
-#       else "FAIL")
-
-# print("Geometry MNI/MRI       :",
-#       "PASS" if shape_mni_mri
-#       and spacing_mni_mri
-#       and affine_mni_mri
-#       else "FAIL")
-
-# print("AAL finite values      :",
-#       "PASS" if finite.all() else "FAIL")
-
-# print("Integer labels         :",
-#       "PASS" if integer_labels else "FAIL")
-
-# print("MRI/AAL overlap        :",
-#       "PASS" if overlap > 0 else "FAIL")
-
-
-# print("\n" + "=" * 70)
-
-# if all_pass:
-#     print("STATUS: SUCCESS")
-#     print("=" * 70)
-#     print("\nThe AAL atlas is geometrically compatible")
-#     print("with the MNI template and registered MRI.")
-#     print("\nThe atlas is ready for:")
-#     print("  1. AAL visual QC")
-#     print("  2. ROI-wise sMRI feature extraction")
-# else:
-#     print("STATUS: REVIEW REQUIRED")
-#     print("=" * 70)
-#     print("\nDo NOT extract ROI features yet.")
-#     print("Resolve the failed verification first.")
-
-# print("\n" + "=" * 70)
-# print("AAL ATLAS VERIFICATION COMPLETED")
-# print("=" * 70)
-
-from pathlib import Path
-
-import nibabel as nib
+import os
 import numpy as np
+import SimpleITK as sitk
 
 
-# ============================================================
-# COBRE AAL MNI152 2mm ATLAS VERIFICATION
-# ============================================================
+# ================================================================
+# AAL ATLAS QUALITY CONTROL
 #
-# This script verifies that:
+# Generic atlas-level verification.
 #
-#   1. MNI template and AAL atlas have identical geometry
-#   2. MNI template and registered MPRAGE have identical geometry
-#   3. AAL atlas contains valid integer labels
-#   4. AAL atlas contains non-background regions
-#   5. Registered MRI overlaps the AAL atlas
+# Checks:
+#   1. MNI template exists/readable
+#   2. AAL atlas exists/readable
+#   3. Exact MNI/AAL grid compatibility
+#   4. Finite atlas values
+#   5. Integer ROI labels
+#   6. Background label = 0
+#   7. Exactly 116 positive AAL labels
+#   8. No unexpected labels
+#   9. Non-empty atlas
 #
-# CURRENT PIPELINE:
-#
-# Normalized 5 echoes
-#        ↓
-# Affine MNI registration using SimpleITK
-#        ↓
-# mprage_5e_registered
-#        ↓
-# AAL atlas verification
-#
-# ============================================================
+# This script is independent of subjects.
+# It does NOT use a hardcoded MRI subject.
+# It does NOT modify any files.
+# ================================================================
 
 
-# ============================================================
+print("=" * 70)
+print("AAL ATLAS QUALITY CONTROL")
+print("=" * 70)
+
+
+# ================================================================
 # PATHS
-# ============================================================
+# ================================================================
 
-# ------------------------------------------------------------
-# MNI152 2 mm template
-# ------------------------------------------------------------
+MNI_TEMPLATE = (
+    r"processed_data\smri"
+    r"\mni\mni152_template_2mm.nii.gz"
+)
 
-MNI_TEMPLATE = Path(
-    r"processed_data\smri\mni\mni152_template_2mm.nii.gz"
+AAL_ATLAS = (
+    r"processed_data\smri"
+    r"\atlas\aal_mni"
+    r"\AAL_MNI152_2mm.nii.gz"
+)
+
+QC_DIR = (
+    r"processed_data\smri"
+    r"\qc_atlas"
+)
+
+SUMMARY_FILE = os.path.join(
+    QC_DIR,
+    "aal_atlas_qc_summary.txt"
 )
 
 
-# ------------------------------------------------------------
-# AAL MNI152 2 mm atlas
-# ------------------------------------------------------------
+# ================================================================
+# CONFIGURATION
+# ================================================================
 
-AAL_ATLAS = Path(
-    r"processed_data\smri\atlas\aal_mni\AAL_MNI152_2mm.nii.gz"
+EXPECTED_ROIS = 116
+
+EXPECTED_LABELS = np.arange(
+    1,
+    EXPECTED_ROIS + 1,
+    dtype=np.int32
 )
 
-
-# ------------------------------------------------------------
-# Registered MRI
-#
-# IMPORTANT:
-# This uses the CURRENT 5-ECHO registration pipeline.
-#
-# We use Echo 1 as the representative registered MRI
-# for geometry and overlap verification.
-# ------------------------------------------------------------
-
-REGISTERED_MRI = Path(
-    r"processed_data\smri\mprage_5e_registered\A00028408_echo1_registered.nii.gz"
-)
-
-
-# ============================================================
-# HEADER
-# ============================================================
-
-print("=" * 70)
-print("COBRE AAL MNI152 2mm ATLAS VERIFICATION")
-print("=" * 70)
-
-
-# ============================================================
-# CHECK INPUT FILES
-# ============================================================
-
-print("\n" + "-" * 70)
-print("CHECKING INPUT FILES")
-print("-" * 70)
-
-
-input_files = [
-    ("MNI template", MNI_TEMPLATE),
-    ("AAL atlas", AAL_ATLAS),
-    ("Registered MRI", REGISTERED_MRI),
-]
-
-
-for name, path in input_files:
-
-    if path.exists():
-
-        print(f"{name:20s}: FOUND")
-        print(f"  {path}")
-
-    else:
-
-        print(f"{name:20s}: NOT FOUND")
-        print(f"  {path}")
-
-        raise FileNotFoundError(
-            f"{name} not found:\n{path}"
-        )
-
-
-# ============================================================
-# LOAD IMAGES
-# ============================================================
-
-print("\n" + "-" * 70)
-print("LOADING IMAGES")
-print("-" * 70)
-
-
-print("\nLoading MNI template...")
-
-mni_img = nib.load(
-    str(MNI_TEMPLATE)
-)
-
-
-print("Loading AAL atlas...")
-
-aal_img = nib.load(
-    str(AAL_ATLAS)
-)
-
-
-print("Loading registered MRI...")
-
-mri_img = nib.load(
-    str(REGISTERED_MRI)
-)
-
-
-# ============================================================
-# GET DATA
-# ============================================================
-
-mni = mni_img.get_fdata()
-aal = aal_img.get_fdata()
-mri = mri_img.get_fdata()
-
-
-# ============================================================
-# BASIC IMAGE INFORMATION
-# ============================================================
-
-print("\nMNI template:")
-print("  Shape      :", mni.shape)
-print(
-    "  Voxel size :",
-    mni_img.header.get_zooms()[:3]
-)
-print("  Affine:")
-print(mni_img.affine)
-
-
-print("\nAAL atlas:")
-print("  Shape      :", aal.shape)
-print(
-    "  Voxel size :",
-    aal_img.header.get_zooms()[:3]
-)
-print("  Affine:")
-print(aal_img.affine)
-
-
-print("\nRegistered MRI:")
-print("  Shape      :", mri.shape)
-print(
-    "  Voxel size :",
-    mri_img.header.get_zooms()[:3]
-)
-print("  Affine:")
-print(mri_img.affine)
-
-
-# ============================================================
-# GEOMETRY VERIFICATION
-# ============================================================
-
-print("\n" + "=" * 70)
-print("GEOMETRY VERIFICATION")
-print("=" * 70)
-
-
-# ------------------------------------------------------------
-# MNI vs AAL
-# ------------------------------------------------------------
-
-shape_mni_aal = (
-    mni.shape == aal.shape
-)
-
-
-spacing_mni_aal = np.allclose(
-    mni_img.header.get_zooms()[:3],
-    aal_img.header.get_zooms()[:3],
-    atol=1e-5
-)
-
-
-affine_mni_aal = np.allclose(
-    mni_img.affine,
-    aal_img.affine,
-    atol=1e-4
-)
-
-
-print("\nMNI vs AAL:")
-
-print(
-    "  Shape match     :",
-    "PASS" if shape_mni_aal else "FAIL"
-)
-
-print(
-    "  Voxel size match:",
-    "PASS" if spacing_mni_aal else "FAIL"
-)
-
-print(
-    "  Affine match    :",
-    "PASS" if affine_mni_aal else "FAIL"
-)
-
-
-# ------------------------------------------------------------
-# MNI vs Registered MRI
-# ------------------------------------------------------------
-
-shape_mni_mri = (
-    mni.shape == mri.shape
-)
-
-
-spacing_mni_mri = np.allclose(
-    mni_img.header.get_zooms()[:3],
-    mri_img.header.get_zooms()[:3],
-    atol=1e-5
-)
-
-
-affine_mni_mri = np.allclose(
-    mni_img.affine,
-    mri_img.affine,
-    atol=1e-4
-)
-
-
-print("\nMNI vs Registered MRI:")
-
-print(
-    "  Shape match     :",
-    "PASS" if shape_mni_mri else "FAIL"
-)
-
-print(
-    "  Voxel size match:",
-    "PASS" if spacing_mni_mri else "FAIL"
-)
-
-print(
-    "  Affine match    :",
-    "PASS" if affine_mni_mri else "FAIL"
-)
-
-
-# ============================================================
-# AAL LABEL VERIFICATION
-# ============================================================
-
-print("\n" + "=" * 70)
-print("AAL LABEL VERIFICATION")
-print("=" * 70)
-
-
-# ------------------------------------------------------------
-# Check finite values
-# ------------------------------------------------------------
-
-finite = np.isfinite(aal)
-
-
-nan_count = np.isnan(aal).sum()
-inf_count = np.isinf(aal).sum()
-
-
-print("\nNaN values :", nan_count)
-print("Inf values :", inf_count)
-
-
-if not finite.all():
-
-    print("\nSTATUS: FAIL")
-    print("AAL atlas contains NaN or Inf values.")
-
-    raise ValueError(
-        "Invalid AAL atlas values."
+GEOMETRY_ATOL = 1e-5
+INTEGER_ATOL = 1e-5
+
+
+# ================================================================
+# HELPERS
+# ================================================================
+
+def geometry_matches(
+    image_a,
+    image_b
+):
+
+    size_ok = (
+        image_a.GetSize()
+        == image_b.GetSize()
+    )
+
+    spacing_ok = np.allclose(
+        image_a.GetSpacing(),
+        image_b.GetSpacing(),
+        atol=GEOMETRY_ATOL
+    )
+
+    origin_ok = np.allclose(
+        image_a.GetOrigin(),
+        image_b.GetOrigin(),
+        atol=GEOMETRY_ATOL
+    )
+
+    direction_ok = np.allclose(
+        image_a.GetDirection(),
+        image_b.GetDirection(),
+        atol=GEOMETRY_ATOL
+    )
+
+    return (
+        size_ok
+        and spacing_ok
+        and origin_ok
+        and direction_ok
     )
 
 
-# ------------------------------------------------------------
-# Check integer-valued labels
-# ------------------------------------------------------------
+def read_image(
+    path,
+    pixel_type
+):
 
-rounded = np.rint(aal)
+    if not os.path.isfile(path):
+
+        raise FileNotFoundError(
+            f"File not found:\n{path}"
+        )
+
+    image = sitk.ReadImage(
+        path,
+        pixel_type
+    )
+
+    data = sitk.GetArrayFromImage(
+        image
+    )
+
+    if data.size == 0:
+
+        raise ValueError(
+            "Image contains no voxels."
+        )
+
+    if not np.all(
+        np.isfinite(data)
+    ):
+
+        raise ValueError(
+            "Image contains NaN or infinite values."
+        )
+
+    return image, data
 
 
-integer_difference = np.abs(
-    aal - rounded
+# ================================================================
+# PREPARE QC DIRECTORY
+# ================================================================
+
+os.makedirs(
+    QC_DIR,
+    exist_ok=True
 )
 
 
-max_integer_error = (
-    integer_difference.max()
-)
+# ================================================================
+# RESULT TRACKING
+# ================================================================
+
+checks = {}
+
+errors = []
 
 
-print(
-    "\nMaximum deviation from integer:",
-    max_integer_error
-)
+# ================================================================
+# CHECK MNI TEMPLATE
+# ================================================================
 
+print("\n" + "=" * 70)
+print("1. MNI TEMPLATE")
+print("=" * 70)
 
-integer_labels = (
-    max_integer_error < 1e-5
-)
+try:
 
+    mni_image, mni_data = read_image(
+        MNI_TEMPLATE,
+        sitk.sitkFloat32
+    )
 
-print(
-    "Integer label check:",
-    "PASS" if integer_labels else "FAIL"
-)
-
-
-# ============================================================
-# AAL LABEL STATISTICS
-# ============================================================
-
-print("\n" + "-" * 70)
-print("AAL LABEL STATISTICS")
-print("-" * 70)
-
-
-aal_int = rounded.astype(
-    np.int32
-)
-
-
-unique_labels, counts = np.unique(
-    aal_int,
-    return_counts=True
-)
-
-
-print(
-    "\nTotal unique values:",
-    len(unique_labels)
-)
-
-
-print(
-    "Minimum label:",
-    unique_labels.min()
-)
-
-
-print(
-    "Maximum label:",
-    unique_labels.max()
-)
-
-
-print("\nFirst 20 labels:")
-
-print(
-    unique_labels[:20]
-)
-
-
-print("\nLast 20 labels:")
-
-print(
-    unique_labels[-20:]
-)
-
-
-# ============================================================
-# BACKGROUND / ATLAS VOXELS
-# ============================================================
-
-background_voxels = np.count_nonzero(
-    aal_int == 0
-)
-
-
-atlas_voxels = np.count_nonzero(
-    aal_int > 0
-)
-
-
-print(
-    "\nBackground voxels :",
-    f"{background_voxels:,}"
-)
-
-
-print(
-    "Atlas voxels      :",
-    f"{atlas_voxels:,}"
-)
-
-
-# ============================================================
-# POSITIVE LABEL CHECK
-# ============================================================
-
-positive_labels = (
-    unique_labels[
-        unique_labels > 0
-    ]
-)
-
-
-if len(positive_labels) > 0:
+    checks[
+        "mni_readable"
+    ] = True
 
     print(
-        "\nNumber of positive labels:",
+        "Readable: PASS"
+    )
+
+    print(
+        "Size:",
+        mni_image.GetSize()
+    )
+
+    print(
+        "Spacing:",
+        mni_image.GetSpacing()
+    )
+
+    print(
+        "Origin:",
+        mni_image.GetOrigin()
+    )
+
+    print(
+        "Direction:",
+        mni_image.GetDirection()
+    )
+
+except Exception as e:
+
+    checks[
+        "mni_readable"
+    ] = False
+
+    errors.append(
+        f"MNI template validation failed: {e}"
+    )
+
+    mni_image = None
+    mni_data = None
+
+    print(
+        "Readable: FAIL"
+    )
+
+
+# ================================================================
+# CHECK AAL ATLAS
+# ================================================================
+
+print("\n" + "=" * 70)
+print("2. AAL ATLAS")
+print("=" * 70)
+
+try:
+
+    aal_image, aal_data = read_image(
+        AAL_ATLAS,
+        sitk.sitkFloat32
+    )
+
+    checks[
+        "aal_readable"
+    ] = True
+
+    print(
+        "Readable: PASS"
+    )
+
+    print(
+        "Size:",
+        aal_image.GetSize()
+    )
+
+    print(
+        "Spacing:",
+        aal_image.GetSpacing()
+    )
+
+    print(
+        "Origin:",
+        aal_image.GetOrigin()
+    )
+
+    print(
+        "Direction:",
+        aal_image.GetDirection()
+    )
+
+except Exception as e:
+
+    checks[
+        "aal_readable"
+    ] = False
+
+    errors.append(
+        f"AAL atlas validation failed: {e}"
+    )
+
+    aal_image = None
+    aal_data = None
+
+    print(
+        "Readable: FAIL"
+    )
+
+
+# ================================================================
+# GRID COMPATIBILITY
+# ================================================================
+
+print("\n" + "=" * 70)
+print("3. MNI / AAL GRID COMPATIBILITY")
+print("=" * 70)
+
+if (
+    mni_image is not None
+    and aal_image is not None
+):
+
+    checks[
+        "mni_aal_geometry_match"
+    ] = geometry_matches(
+        mni_image,
+        aal_image
+    )
+
+    if checks[
+        "mni_aal_geometry_match"
+    ]:
+
+        print(
+            "Grid compatibility: PASS"
+        )
+
+    else:
+
+        print(
+            "Grid compatibility: FAIL"
+        )
+
+        errors.append(
+            "AAL atlas does not exactly match "
+            "the MNI template grid."
+        )
+
+else:
+
+    checks[
+        "mni_aal_geometry_match"
+    ] = False
+
+    errors.append(
+        "Cannot compare MNI/AAL geometry."
+    )
+
+
+# ================================================================
+# ATLAS FINITE / NON-EMPTY
+# ================================================================
+
+print("\n" + "=" * 70)
+print("4. ATLAS DATA VALIDATION")
+print("=" * 70)
+
+if aal_data is not None:
+
+    finite_ok = np.all(
+        np.isfinite(aal_data)
+    )
+
+    checks[
+        "aal_finite"
+    ] = finite_ok
+
+    if finite_ok:
+
+        print(
+            "Finite values: PASS"
+        )
+
+    else:
+
+        print(
+            "Finite values: FAIL"
+        )
+
+        errors.append(
+            "AAL atlas contains non-finite values."
+        )
+
+
+    nonzero_count = np.count_nonzero(
+        aal_data
+    )
+
+    nonempty_ok = (
+        nonzero_count > 0
+    )
+
+    checks[
+        "aal_nonempty"
+    ] = nonempty_ok
+
+    print(
+        "Non-zero voxels:",
+        f"{nonzero_count:,}"
+    )
+
+    if nonempty_ok:
+
+        print(
+            "Non-empty: PASS"
+        )
+
+    else:
+
+        print(
+            "Non-empty: FAIL"
+        )
+
+        errors.append(
+            "AAL atlas contains no positive voxels."
+        )
+
+else:
+
+    checks[
+        "aal_finite"
+    ] = False
+
+    checks[
+        "aal_nonempty"
+    ] = False
+
+
+# ================================================================
+# INTEGER LABEL VALIDATION
+# ================================================================
+
+print("\n" + "=" * 70)
+print("5. ROI LABEL VALIDATION")
+print("=" * 70)
+
+if aal_data is not None:
+
+    rounded = np.rint(
+        aal_data
+    )
+
+    maximum_integer_error = np.max(
+        np.abs(
+            aal_data
+            - rounded
+        )
+    )
+
+    print(
+        "Maximum integer deviation:",
+        maximum_integer_error
+    )
+
+    integer_ok = (
+        maximum_integer_error
+        <= INTEGER_ATOL
+    )
+
+    checks[
+        "aal_integer_labels"
+    ] = integer_ok
+
+    if integer_ok:
+
+        print(
+            "Integer labels: PASS"
+        )
+
+    else:
+
+        print(
+            "Integer labels: FAIL"
+        )
+
+        errors.append(
+            "AAL atlas contains non-integer ROI values."
+        )
+
+else:
+
+    checks[
+        "aal_integer_labels"
+    ] = False
+
+
+# ================================================================
+# BACKGROUND VALIDATION
+# ================================================================
+
+print("\n" + "=" * 70)
+print("6. BACKGROUND LABEL")
+print("=" * 70)
+
+if aal_data is not None:
+
+    negative_values = np.sum(
+        aal_data < -INTEGER_ATOL
+    )
+
+    background_ok = (
+        negative_values == 0
+    )
+
+    checks[
+        "no_negative_labels"
+    ] = background_ok
+
+    if background_ok:
+
+        print(
+            "No negative labels: PASS"
+        )
+
+    else:
+
+        print(
+            "No negative labels: FAIL"
+        )
+
+        errors.append(
+            "AAL atlas contains negative label values."
+        )
+
+else:
+
+    checks[
+        "no_negative_labels"
+    ] = False
+
+
+# ================================================================
+# EXACT AAL LABEL SET
+# ================================================================
+
+print("\n" + "=" * 70)
+print("7. EXACT AAL LABEL SET")
+print("=" * 70)
+
+if aal_data is not None:
+
+    positive_labels = np.unique(
+        rounded[
+            rounded > 0
+        ]
+    ).astype(
+        np.int32
+    )
+
+    print(
+        "Positive ROI count:",
         len(positive_labels)
     )
 
     print(
-        "Positive label range:",
-        positive_labels.min(),
-        "to",
-        positive_labels.max()
+        "Expected ROI count:",
+        EXPECTED_ROIS
     )
 
-    positive_label_check = True
+    print(
+        "Observed labels:",
+        positive_labels.tolist()
+    )
+
+    label_set_ok = np.array_equal(
+        positive_labels,
+        EXPECTED_LABELS
+    )
+
+    checks[
+        "exact_116_labels"
+    ] = label_set_ok
+
+    if label_set_ok:
+
+        print(
+            "Exact labels 1-116: PASS"
+        )
+
+    else:
+
+        missing = sorted(
+            set(
+                EXPECTED_LABELS.tolist()
+            )
+            -
+            set(
+                positive_labels.tolist()
+            )
+        )
+
+        unexpected = sorted(
+            set(
+                positive_labels.tolist()
+            )
+            -
+            set(
+                EXPECTED_LABELS.tolist()
+            )
+        )
+
+        print(
+            "Missing labels:",
+            missing
+        )
+
+        print(
+            "Unexpected labels:",
+            unexpected
+        )
+
+        errors.append(
+            "AAL atlas does not contain exactly "
+            "labels 1-116."
+        )
 
 else:
 
-    print(
-        "\nWARNING: No positive AAL labels found."
-    )
-
-    positive_label_check = False
+    checks[
+        "exact_116_labels"
+    ] = False
 
 
-# ============================================================
-# MRI / AAL OVERLAP CHECK
-# ============================================================
+# ================================================================
+# LABEL COUNTS
+# ================================================================
 
 print("\n" + "=" * 70)
-print("MRI / AAL SPACE OVERLAP CHECK")
+print("8. ROI VOXEL COUNTS")
 print("=" * 70)
 
+roi_counts = {}
 
-# ------------------------------------------------------------
-# Registered MRI non-zero mask
-# ------------------------------------------------------------
+if aal_data is not None:
 
-mri_nonzero = (
-    mri != 0
-)
+    for label in EXPECTED_LABELS:
 
+        count = int(
+            np.sum(
+                rounded == label
+            )
+        )
 
-# ------------------------------------------------------------
-# AAL non-background mask
-# ------------------------------------------------------------
+        roi_counts[
+            int(label)
+        ] = count
 
-aal_nonzero = (
-    aal_int > 0
-)
+    zero_voxel_rois = [
+        label
+        for label, count in roi_counts.items()
+        if count == 0
+    ]
 
+    if zero_voxel_rois:
 
-# ------------------------------------------------------------
-# Check overlap
-# ------------------------------------------------------------
+        checks[
+            "all_rois_nonempty"
+        ] = False
 
-overlap = np.count_nonzero(
-    mri_nonzero & aal_nonzero
-)
+        errors.append(
+            "One or more AAL ROIs contain zero voxels: "
+            f"{zero_voxel_rois}"
+        )
 
+        print(
+            "All ROIs non-empty: FAIL"
+        )
 
-print(
-    "\nMRI non-zero voxels:",
-    f"{np.count_nonzero(mri_nonzero):,}"
-)
+    else:
 
+        checks[
+            "all_rois_nonempty"
+        ] = True
 
-print(
-    "AAL non-background voxels:",
-    f"{np.count_nonzero(aal_nonzero):,}"
-)
-
-
-print(
-    "MRI/AAL overlapping voxels:",
-    f"{overlap:,}"
-)
-
-
-if overlap > 0:
-
-    overlap_status = "PASS"
-
-else:
-
-    overlap_status = "FAIL"
-
-
-print(
-    "\nMRI/AAL overlap check:",
-    overlap_status
-)
-
-
-# ============================================================
-# OVERLAP PERCENTAGES
-# ============================================================
-
-print("\n" + "-" * 70)
-print("OVERLAP STATISTICS")
-print("-" * 70)
-
-
-mri_voxel_count = np.count_nonzero(
-    mri_nonzero
-)
-
-
-aal_voxel_count = np.count_nonzero(
-    aal_nonzero
-)
-
-
-if mri_voxel_count > 0:
-
-    overlap_of_mri = (
-        100.0 * overlap / mri_voxel_count
-    )
-
-else:
-
-    overlap_of_mri = 0.0
-
-
-if aal_voxel_count > 0:
-
-    overlap_of_aal = (
-        100.0 * overlap / aal_voxel_count
-    )
-
-else:
-
-    overlap_of_aal = 0.0
-
-
-print(
-    "AAL voxels overlapping MRI:",
-    f"{overlap_of_aal:.2f}%"
-)
-
-
-print(
-    "MRI voxels overlapping AAL:",
-    f"{overlap_of_mri:.2f}%"
-)
-
-
-# ============================================================
-# ADDITIONAL DATA VALIDITY CHECK
-# ============================================================
-
-print("\n" + "=" * 70)
-print("REGISTERED MRI DATA VALIDATION")
-print("=" * 70)
-
-
-mri_finite = np.isfinite(mri).all()
-
-
-mri_nonzero_count = np.count_nonzero(
-    mri
-)
-
-
-mri_has_data = (
-    mri_nonzero_count > 0
-)
-
-
-print(
-    "\nFinite MRI values:",
-    "PASS" if mri_finite else "FAIL"
-)
-
-
-print(
-    "MRI contains non-zero data:",
-    "PASS" if mri_has_data else "FAIL"
-)
-
-
-if mri.size > 0:
+        print(
+            "All ROIs non-empty: PASS"
+        )
 
     print(
-        "MRI minimum:",
-        np.min(mri)
+        "Minimum ROI voxel count:",
+        min(
+            roi_counts.values()
+        )
     )
 
     print(
-        "MRI maximum:",
-        np.max(mri)
+        "Maximum ROI voxel count:",
+        max(
+            roi_counts.values()
+        )
+    )
+
+else:
+
+    checks[
+        "all_rois_nonempty"
+    ] = False
+
+
+# ================================================================
+# WRITE SUMMARY
+# ================================================================
+
+summary_lines = []
+
+summary_lines.append(
+    "AAL ATLAS QUALITY CONTROL"
+)
+
+summary_lines.append(
+    "=" * 60
+)
+
+summary_lines.append(
+    f"MNI template: {MNI_TEMPLATE}"
+)
+
+summary_lines.append(
+    f"AAL atlas: {AAL_ATLAS}"
+)
+
+summary_lines.append(
+    f"Expected ROIs: {EXPECTED_ROIS}"
+)
+
+summary_lines.append("")
+
+for name, value in checks.items():
+
+    summary_lines.append(
+        f"{name}: {value}"
+    )
+
+summary_lines.append("")
+
+if errors:
+
+    summary_lines.append(
+        "ERRORS:"
+    )
+
+    for error in errors:
+
+        summary_lines.append(
+            f"- {error}"
+        )
+
+else:
+
+    summary_lines.append(
+        "ERRORS: None"
     )
 
 
-# ============================================================
+with open(
+    SUMMARY_FILE,
+    "w",
+    encoding="utf-8"
+) as f:
+
+    f.write(
+        "\n".join(
+            summary_lines
+        )
+    )
+
+
+# ================================================================
 # FINAL STATUS
-# ============================================================
+# ================================================================
 
 print("\n" + "=" * 70)
-print("FINAL AAL ATLAS VERIFICATION")
+print("AAL ATLAS QC SUMMARY")
 print("=" * 70)
 
-
-geometry_mni_aal = (
-    shape_mni_aal
-    and spacing_mni_aal
-    and affine_mni_aal
+print(
+    "Expected ROIs:",
+    EXPECTED_ROIS
 )
-
-
-geometry_mni_mri = (
-    shape_mni_mri
-    and spacing_mni_mri
-    and affine_mni_mri
-)
-
-
-all_pass = (
-    geometry_mni_aal
-    and geometry_mni_mri
-    and finite.all()
-    and integer_labels
-    and positive_label_check
-    and mri_finite
-    and mri_has_data
-    and overlap > 0
-)
-
 
 print(
-    "\nGeometry MNI/AAL       :",
-    "PASS" if geometry_mni_aal else "FAIL"
+    "Checks passed:",
+    sum(
+        bool(value)
+        for value in checks.values()
+    ),
+    "/",
+    len(checks)
 )
-
 
 print(
-    "Geometry MNI/MRI       :",
-    "PASS" if geometry_mni_mri else "FAIL"
+    "Errors:",
+    len(errors)
 )
-
 
 print(
-    "AAL finite values      :",
-    "PASS" if finite.all() else "FAIL"
+    "Summary:",
+    SUMMARY_FILE
 )
 
 
-print(
-    "Integer labels         :",
-    "PASS" if integer_labels else "FAIL"
-)
-
-
-print(
-    "Positive AAL labels    :",
-    "PASS" if positive_label_check else "FAIL"
-)
-
-
-print(
-    "MRI finite values      :",
-    "PASS" if mri_finite else "FAIL"
-)
-
-
-print(
-    "MRI contains data      :",
-    "PASS" if mri_has_data else "FAIL"
-)
-
-
-print(
-    "MRI/AAL overlap        :",
-    "PASS" if overlap > 0 else "FAIL"
-)
-
-
-# ============================================================
-# FINAL RESULT
-# ============================================================
-
-print("\n" + "=" * 70)
-
-
-if all_pass:
-
-    print("STATUS: SUCCESS")
-
-    print("=" * 70)
+if len(errors) == 0:
 
     print(
-        "\nThe AAL atlas is geometrically compatible"
+        "\nSTATUS: AUTOMATED QC PASS"
     )
-
-    print(
-        "with the MNI template and registered MRI."
-    )
-
-    print(
-        "\nThe AAL atlas is ready for:"
-    )
-
-    print(
-        "  1. AAL visual QC"
-    )
-
-    print(
-        "  2. ROI-wise sMRI feature extraction"
-    )
-
-    print(
-        "\nRegistered MRI used for verification:"
-    )
-
-    print(
-        f"  {REGISTERED_MRI}"
-    )
-
-    print(
-        "\nAAL atlas:"
-    )
-
-    print(
-        f"  {AAL_ATLAS}"
-    )
-
 
 else:
 
-    print("STATUS: REVIEW REQUIRED")
-
-    print("=" * 70)
-
     print(
-        "\nDo NOT extract ROI features yet."
+        "\nSTATUS: QC FAILED"
     )
 
-    print(
-        "Resolve the failed verification first."
-    )
+    print("\nProblems:")
+
+    for error in errors:
+
+        print(
+            " -",
+            error
+        )
 
 
-print("\n" + "=" * 70)
-print("AAL ATLAS VERIFICATION COMPLETED")
 print("=" * 70)

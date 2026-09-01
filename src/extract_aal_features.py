@@ -1,1471 +1,7 @@
-# # # import os
-# # # import glob
-# # # import numpy as np
-# # # import pandas as pd
-# # # import nibabel as nib
-# # # from nilearn.maskers import NiftiLabelsMasker
-
-
-# # # # ============================================================
-# # # # COBRE AAL-BASED sMRI ROI FEATURE EXTRACTION
-# # # # ============================================================
-
-# # # print("=" * 70)
-# # # print("COBRE AAL-BASED sMRI ROI FEATURE EXTRACTION")
-# # # print("=" * 70)
-
-
-# # # # ------------------------------------------------------------
-# # # # Paths
-# # # # ------------------------------------------------------------
-
-# # # MRI_DIR = r"processed_data\smri\registered"
-
-# # # ATLAS_PATH = (
-# # #     r"processed_data\smri\atlas\aal_mni"
-# # #     r"\AAL_MNI152_2mm.nii.gz"
-# # # )
-
-# # # OUTPUT_DIR = r"processed_data\smri\features\aal"
-
-# # # os.makedirs(OUTPUT_DIR, exist_ok=True)
-
-
-# # # # ------------------------------------------------------------
-# # # # Find registered COBRE MRI images
-# # # # ------------------------------------------------------------
-
-# # # mri_files = sorted(
-# # #     glob.glob(
-# # #         os.path.join(
-# # #             MRI_DIR,
-# # #             "A*_mni.nii.gz"
-# # #         )
-# # #     )
-# # # )
-
-# # # print("\nRegistered MRI images found:", len(mri_files))
-
-# # # if len(mri_files) == 0:
-# # #     raise FileNotFoundError(
-# # #         "No registered COBRE MRI images found."
-# # #     )
-
-# # # for f in mri_files:
-# # #     print("  ", os.path.basename(f))
-
-
-# # # # ------------------------------------------------------------
-# # # # Check atlas
-# # # # ------------------------------------------------------------
-
-# # # print("\n" + "-" * 70)
-# # # print("Loading verified AAL atlas...")
-# # # print("-" * 70)
-
-# # # if not os.path.exists(ATLAS_PATH):
-# # #     raise FileNotFoundError(
-# # #         f"AAL atlas not found:\n{ATLAS_PATH}"
-# # #     )
-
-# # # atlas_img = nib.load(ATLAS_PATH)
-
-# # # print("Atlas:", ATLAS_PATH)
-# # # print("Atlas shape:", atlas_img.shape)
-# # # print("Atlas voxel size:", atlas_img.header.get_zooms()[:3])
-
-
-# # # # ------------------------------------------------------------
-# # # # Get atlas ROI labels
-# # # # ------------------------------------------------------------
-
-# # # atlas_data = atlas_img.get_fdata()
-
-# # # roi_labels = np.unique(atlas_data)
-# # # roi_labels = roi_labels[roi_labels != 0]
-
-# # # roi_labels = roi_labels.astype(int)
-
-# # # print("\nNumber of non-zero atlas labels:", len(roi_labels))
-# # # print("Minimum label:", roi_labels.min())
-# # # print("Maximum label:", roi_labels.max())
-
-
-# # # # ------------------------------------------------------------
-# # # # Create ROI masker
-# # # # ------------------------------------------------------------
-
-# # # print("\nCreating AAL ROI masker...")
-
-# # # masker = NiftiLabelsMasker(
-# # #     labels_img=atlas_img,
-# # #     standardize=False,
-# # #     resampling_target=None,
-# # #     background_label=0
-# # # )
-
-
-# # # # ------------------------------------------------------------
-# # # # Process every subject
-# # # # ------------------------------------------------------------
-
-# # # successful = 0
-# # # failed = 0
-
-# # # all_feature_rows = []
-
-# # # print("\n" + "=" * 70)
-# # # print("STARTING ROI FEATURE EXTRACTION")
-# # # print("=" * 70)
-
-
-# # # for mri_path in mri_files:
-
-# # #     filename = os.path.basename(mri_path)
-
-# # #     subject_id = filename.replace(
-# # #         "_mni.nii.gz",
-# # #         ""
-# # #     )
-
-# # #     output_csv = os.path.join(
-# # #         OUTPUT_DIR,
-# # #         f"{subject_id}_aal_features.csv"
-# # #     )
-
-# # #     print("\n" + "-" * 70)
-# # #     print("Subject:", subject_id)
-# # #     print("-" * 70)
-
-# # #     try:
-
-# # #         # ----------------------------------------------------
-# # #         # Load MRI
-# # #         # ----------------------------------------------------
-
-# # #         mri = nib.load(mri_path)
-
-# # #         print("MRI shape:", mri.shape)
-# # #         print(
-# # #             "MRI voxel size:",
-# # #             mri.header.get_zooms()[:3]
-# # #         )
-
-
-# # #         # # ----------------------------------------------------
-# # #         # # Verify geometry
-# # #         # # ----------------------------------------------------
-
-# # #         # if mri.shape != atlas_img.shape:
-
-# # #         #     raise ValueError(
-# # #         #         f"Geometry mismatch: "
-# # #         #         f"MRI shape {mri.shape} "
-# # #         #         f"!= atlas shape {atlas_img.shape}"
-# # #         #     )
-
-# # # # ----------------------------------------------------
-# # # # Verify complete geometry
-# # # # ----------------------------------------------------
-
-# # # if mri.shape != atlas_img.shape:
-# # #     raise ValueError(
-# # #         f"Shape mismatch: "
-# # #         f"MRI {mri.shape} != Atlas {atlas_img.shape}"
-# # #     )
-
-# # # mri_spacing = mri.header.get_zooms()[:3]
-# # # atlas_spacing = atlas_img.header.get_zooms()[:3]
-
-# # # if not np.allclose(
-# # #     mri_spacing,
-# # #     atlas_spacing,
-# # #     atol=1e-5
-# # # ):
-# # #     raise ValueError(
-# # #         f"Voxel spacing mismatch: "
-# # #         f"MRI {mri_spacing} != Atlas {atlas_spacing}"
-# # #     )
-
-# # # if not np.allclose(
-# # #     mri.affine,
-# # #     atlas_img.affine,
-# # #     atol=1e-3
-# # # ):
-# # #     raise ValueError(
-# # #         "Affine geometry mismatch between "
-# # #         "MRI and AAL atlas."
-# # #     )
-
-# # #         # ----------------------------------------------------
-# # #         # Extract mean intensity for every ROI
-# # #         # ----------------------------------------------------
-
-# # #         print("Extracting ROI mean intensities...")
-
-# # #         features = masker.fit_transform(mri)
-
-# # #         if features.ndim == 2:
-# # #             feature_vector = features[0]
-# # #         else:
-# # #             feature_vector = features
-
-
-# # #         # ----------------------------------------------------
-# # #         # Verify number of features
-# # #         # ----------------------------------------------------
-
-# # #         print(
-# # #             "Extracted features:",
-# # #             len(feature_vector)
-# # #         )
-
-# # #         if len(feature_vector) != len(roi_labels):
-
-# # #             raise ValueError(
-# # #                 f"ROI count mismatch: "
-# # #                 f"extracted {len(feature_vector)}, "
-# # #                 f"expected {len(roi_labels)}"
-# # #             )
-
-
-# # #         # ----------------------------------------------------
-# # #         # Create feature names
-# # #         # ----------------------------------------------------
-
-# # #         feature_names = [
-# # #             f"sMRI_AAL_{label}"
-# # #             for label in roi_labels
-# # #         ]
-
-
-# # #         # ----------------------------------------------------
-# # #         # Create dataframe
-# # #         # ----------------------------------------------------
-
-# # #         df = pd.DataFrame(
-# # #             [feature_vector],
-# # #             columns=feature_names
-# # #         )
-
-# # #         df.insert(
-# # #             0,
-# # #             "subject_id",
-# # #             subject_id
-# # #         )
-
-
-# # #         # ----------------------------------------------------
-# # #         # Save subject features
-# # #         # ----------------------------------------------------
-
-# # #         df.to_csv(
-# # #             output_csv,
-# # #             index=False
-# # #         )
-
-# # #         print("Saved:", output_csv)
-
-
-# # #         # ----------------------------------------------------
-# # #         # Store for combined dataset
-# # #         # ----------------------------------------------------
-
-# # #         all_feature_rows.append(df)
-
-# # #         successful += 1
-
-# # #         print("Status: SUCCESS")
-
-
-# # #     except Exception as e:
-
-# # #         failed += 1
-
-# # #         print("Status: FAILED")
-# # #         print("Error:", str(e))
-
-
-# # # # ------------------------------------------------------------
-# # # # Create combined feature matrix
-# # # # ------------------------------------------------------------
-
-# # # print("\n" + "=" * 70)
-# # # print("CREATING COMBINED AAL FEATURE MATRIX")
-# # # print("=" * 70)
-
-
-# # # if len(all_feature_rows) > 0:
-
-# # #     combined_df = pd.concat(
-# # #         all_feature_rows,
-# # #         ignore_index=True
-# # #     )
-
-# # #     combined_path = os.path.join(
-# # #         OUTPUT_DIR,
-# # #         "COBRE_AAL_sMRI_features.csv"
-# # #     )
-
-# # #     combined_df.to_csv(
-# # #         combined_path,
-# # #         index=False
-# # #     )
-
-# # #     print("\nCombined feature matrix saved:")
-# # #     print(combined_path)
-
-# # #     print("\nCombined matrix shape:")
-# # #     print(combined_df.shape)
-
-# # #     print("\nSubjects:", combined_df.shape[0])
-# # #     print("Columns :", combined_df.shape[1])
-
-# # #     print("\nNumber of sMRI ROI features:")
-# # #     print(combined_df.shape[1] - 1)
-
-# # # else:
-
-# # #     print("\nNo successful feature extraction.")
-# # #     combined_df = None
-
-
-# # # # ------------------------------------------------------------
-# # # # Final verification
-# # # # ------------------------------------------------------------
-
-# # # print("\n" + "=" * 70)
-# # # print("AAL FEATURE EXTRACTION SUMMARY")
-# # # print("=" * 70)
-
-# # # print("Total subjects :", len(mri_files))
-# # # print("Successful     :", successful)
-# # # print("Failed         :", failed)
-
-# # # if combined_df is not None:
-
-# # #     print(
-# # #         "ROI features   :",
-# # #         combined_df.shape[1] - 1
-# # #     )
-
-# # #     print(
-# # #         "Final matrix   :",
-# # #         combined_df.shape
-# # #     )
-
-# # # print("=" * 70)
-
-# # # if failed == 0:
-# # #     print("BATCH AAL sMRI FEATURE EXTRACTION COMPLETED SUCCESSFULLY")
-# # # else:
-# # #     print("BATCH AAL sMRI FEATURE EXTRACTION COMPLETED WITH ERRORS")
-
-
-
-# # import os
-# # import glob
-# # import numpy as np
-# # import pandas as pd
-# # import nibabel as nib
-# # from nilearn.maskers import NiftiLabelsMasker
-
-
-# # # ============================================================
-# # # COBRE AAL-BASED sMRI ROI FEATURE EXTRACTION
-# # # ============================================================
-
-# # print("=" * 70)
-# # print("COBRE AAL-BASED sMRI ROI FEATURE EXTRACTION")
-# # print("=" * 70)
-
-
-# # # ------------------------------------------------------------
-# # # Paths
-# # # ------------------------------------------------------------
-
-# # MRI_DIR = r"processed_data\smri\registered"
-
-# # ATLAS_PATH = (
-# #     r"processed_data\smri\atlas\aal_mni"
-# #     r"\AAL_MNI152_2mm.nii.gz"
-# # )
-
-# # OUTPUT_DIR = r"processed_data\smri\features\aal"
-
-# # os.makedirs(OUTPUT_DIR, exist_ok=True)
-
-
-# # # ------------------------------------------------------------
-# # # Find registered COBRE MRI images
-# # # ------------------------------------------------------------
-
-# # mri_files = sorted(
-# #     glob.glob(
-# #         os.path.join(
-# #             MRI_DIR,
-# #             "A*_mni.nii.gz"
-# #         )
-# #     )
-# # )
-
-# # print("\nRegistered MRI images found:", len(mri_files))
-
-# # if len(mri_files) == 0:
-# #     raise FileNotFoundError(
-# #         "No registered COBRE MRI images found."
-# #     )
-
-# # for f in mri_files:
-# #     print("  ", os.path.basename(f))
-
-
-# # # ------------------------------------------------------------
-# # # Check atlas
-# # # ------------------------------------------------------------
-
-# # print("\n" + "-" * 70)
-# # print("Loading verified AAL atlas...")
-# # print("-" * 70)
-
-# # if not os.path.exists(ATLAS_PATH):
-# #     raise FileNotFoundError(
-# #         f"AAL atlas not found:\n{ATLAS_PATH}"
-# #     )
-
-# # atlas_img = nib.load(ATLAS_PATH)
-
-# # print("Atlas:", ATLAS_PATH)
-# # print("Atlas shape:", atlas_img.shape)
-# # print("Atlas voxel size:", atlas_img.header.get_zooms()[:3])
-
-
-# # # ------------------------------------------------------------
-# # # Get atlas ROI labels
-# # # ------------------------------------------------------------
-
-# # atlas_data = atlas_img.get_fdata()
-
-# # roi_labels = np.unique(atlas_data)
-
-# # roi_labels = roi_labels[roi_labels != 0]
-
-# # roi_labels = roi_labels.astype(int)
-
-# # print("\nNumber of non-zero atlas labels:", len(roi_labels))
-# # print("Minimum label:", roi_labels.min())
-# # print("Maximum label:", roi_labels.max())
-
-
-# # # ------------------------------------------------------------
-# # # Create ROI masker
-# # # ------------------------------------------------------------
-
-# # print("\nCreating AAL ROI masker...")
-
-# # masker = NiftiLabelsMasker(
-# #     labels_img=atlas_img,
-# #     standardize=False,
-# #     resampling_target=None,
-# #     background_label=0
-# # )
-
-
-# # # ------------------------------------------------------------
-# # # Process every subject
-# # # ------------------------------------------------------------
-
-# # successful = 0
-# # failed = 0
-
-# # all_feature_rows = []
-
-# # print("\n" + "=" * 70)
-# # print("STARTING ROI FEATURE EXTRACTION")
-# # print("=" * 70)
-
-
-# # for mri_path in mri_files:
-
-# #     filename = os.path.basename(mri_path)
-
-# #     subject_id = filename.replace(
-# #         "_mni.nii.gz",
-# #         ""
-# #     )
-
-# #     output_csv = os.path.join(
-# #         OUTPUT_DIR,
-# #         f"{subject_id}_aal_features.csv"
-# #     )
-
-# #     print("\n" + "-" * 70)
-# #     print("Subject:", subject_id)
-# #     print("-" * 70)
-
-# #     try:
-
-# #         # ----------------------------------------------------
-# #         # Load MRI
-# #         # ----------------------------------------------------
-
-# #         mri = nib.load(mri_path)
-
-# #         print("MRI shape:", mri.shape)
-
-# #         print(
-# #             "MRI voxel size:",
-# #             mri.header.get_zooms()[:3]
-# #         )
-
-
-# #         # ----------------------------------------------------
-# #         # Verify complete geometry
-# #         # ----------------------------------------------------
-
-# #         if mri.shape != atlas_img.shape:
-
-# #             raise ValueError(
-# #                 f"Shape mismatch: "
-# #                 f"MRI {mri.shape} != Atlas {atlas_img.shape}"
-# #             )
-
-
-# #         mri_spacing = mri.header.get_zooms()[:3]
-
-# #         atlas_spacing = atlas_img.header.get_zooms()[:3]
-
-
-# #         if not np.allclose(
-# #             mri_spacing,
-# #             atlas_spacing,
-# #             atol=1e-5
-# #         ):
-
-# #             raise ValueError(
-# #                 f"Voxel spacing mismatch: "
-# #                 f"MRI {mri_spacing} != Atlas {atlas_spacing}"
-# #             )
-
-
-# #         if not np.allclose(
-# #             mri.affine,
-# #             atlas_img.affine,
-# #             atol=1e-3
-# #         ):
-
-# #             raise ValueError(
-# #                 "Affine geometry mismatch between "
-# #                 "MRI and AAL atlas."
-# #             )
-
-
-# #         print("Geometry verification: PASSED")
-
-
-# #         # ----------------------------------------------------
-# #         # Extract mean intensity for every ROI
-# #         # ----------------------------------------------------
-
-# #         print("Extracting ROI mean intensities...")
-
-# #         features = masker.fit_transform(mri)
-
-
-# #         if features.ndim == 2:
-
-# #             feature_vector = features[0]
-
-# #         else:
-
-# #             feature_vector = features
-
-
-# #         # ----------------------------------------------------
-# #         # Verify number of features
-# #         # ----------------------------------------------------
-
-# #         print(
-# #             "Extracted features:",
-# #             len(feature_vector)
-# #         )
-
-
-# #         if len(feature_vector) != len(roi_labels):
-
-# #             raise ValueError(
-# #                 f"ROI count mismatch: "
-# #                 f"extracted {len(feature_vector)}, "
-# #                 f"expected {len(roi_labels)}"
-# #             )
-
-
-# #         # ----------------------------------------------------
-# #         # Check for invalid feature values
-# #         # ----------------------------------------------------
-
-# #         if not np.all(np.isfinite(feature_vector)):
-
-# #             raise ValueError(
-# #                 "Feature vector contains NaN or infinite values."
-# #             )
-
-
-# #         # ----------------------------------------------------
-# #         # Create feature names
-# #         # ----------------------------------------------------
-
-# #         feature_names = [
-
-# #             f"sMRI_AAL_{label}"
-
-# #             for label in roi_labels
-
-# #         ]
-
-
-# #         # ----------------------------------------------------
-# #         # Create dataframe
-# #         # ----------------------------------------------------
-
-# #         df = pd.DataFrame(
-# #             [feature_vector],
-# #             columns=feature_names
-# #         )
-
-
-# #         df.insert(
-# #             0,
-# #             "subject_id",
-# #             subject_id
-# #         )
-
-
-# #         # ----------------------------------------------------
-# #         # Save subject features
-# #         # ----------------------------------------------------
-
-# #         df.to_csv(
-# #             output_csv,
-# #             index=False
-# #         )
-
-
-# #         print("Saved:", output_csv)
-
-
-# #         # ----------------------------------------------------
-# #         # Store for combined dataset
-# #         # ----------------------------------------------------
-
-# #         all_feature_rows.append(df)
-
-# #         successful += 1
-
-# #         print("Status: SUCCESS")
-
-
-# #     except Exception as e:
-
-# #         failed += 1
-
-# #         print("Status: FAILED")
-
-# #         print("Error:", str(e))
-
-
-# # # ------------------------------------------------------------
-# # # Create combined feature matrix
-# # # ------------------------------------------------------------
-
-# # print("\n" + "=" * 70)
-# # print("CREATING COMBINED AAL FEATURE MATRIX")
-# # print("=" * 70)
-
-
-# # if len(all_feature_rows) > 0:
-
-# #     combined_df = pd.concat(
-# #         all_feature_rows,
-# #         ignore_index=True
-# #     )
-
-
-# #     combined_path = os.path.join(
-# #         OUTPUT_DIR,
-# #         "COBRE_AAL_sMRI_features.csv"
-# #     )
-
-
-# #     combined_df.to_csv(
-# #         combined_path,
-# #         index=False
-# #     )
-
-
-# #     print("\nCombined feature matrix saved:")
-
-# #     print(combined_path)
-
-
-# #     print("\nCombined matrix shape:")
-
-# #     print(combined_df.shape)
-
-
-# #     print("\nSubjects:", combined_df.shape[0])
-
-# #     print("Columns :", combined_df.shape[1])
-
-
-# #     print("\nNumber of sMRI ROI features:")
-
-# #     print(combined_df.shape[1] - 1)
-
-
-# # else:
-
-# #     print("\nNo successful feature extraction.")
-
-# #     combined_df = None
-
-
-# # # ------------------------------------------------------------
-# # # Final verification
-# # # ------------------------------------------------------------
-
-# # print("\n" + "=" * 70)
-# # print("AAL FEATURE EXTRACTION SUMMARY")
-# # print("=" * 70)
-
-
-# # print("Total subjects :", len(mri_files))
-
-# # print("Successful     :", successful)
-
-# # print("Failed         :", failed)
-
-
-# # if combined_df is not None:
-
-# #     print(
-# #         "ROI features   :",
-# #         combined_df.shape[1] - 1
-# #     )
-
-# #     print(
-# #         "Final matrix   :",
-# #         combined_df.shape
-# #     )
-
-
-# # print("=" * 70)
-
-
-# # if failed == 0:
-
-# #     print(
-# #         "BATCH AAL sMRI FEATURE EXTRACTION "
-# #         "COMPLETED SUCCESSFULLY"
-# #     )
-
-# # else:
-
-# #     print(
-# #         "BATCH AAL sMRI FEATURE EXTRACTION "
-# #         "COMPLETED WITH ERRORS"
-# #     )
-
-# import os
-# import glob
-# import numpy as np
-# import pandas as pd
-# import nibabel as nib
-# from nilearn.maskers import NiftiLabelsMasker
-
-
-# # ================================================================
-# # COBRE AAL-BASED sMRI ROI FEATURE EXTRACTION
-# # ================================================================
-
-# print("=" * 70)
-# print("COBRE AAL-BASED sMRI ROI FEATURE EXTRACTION")
-# print("=" * 70)
-
-
-# # ----------------------------------------------------------------
-# # Paths
-# # ----------------------------------------------------------------
-
-# MRI_DIR = r"processed_data\smri\registered"
-
-# ATLAS_PATH = (
-#     r"processed_data\smri\atlas\aal_mni"
-#     r"\AAL_MNI152_2mm.nii.gz"
-# )
-
-# OUTPUT_DIR = (
-#     r"processed_data\smri\features\aal"
-# )
-
-# os.makedirs(
-#     OUTPUT_DIR,
-#     exist_ok=True
-# )
-
-
-# # ----------------------------------------------------------------
-# # Find registered MNI-space MRI images
-# # ----------------------------------------------------------------
-
-# mri_files = sorted(
-#     glob.glob(
-#         os.path.join(
-#             MRI_DIR,
-#             "A*_mni.nii.gz"
-#         )
-#     )
-# )
-
-# print("\nRegistered MRI images found:", len(mri_files))
-# print("MRI directory:", MRI_DIR)
-
-# if len(mri_files) == 0:
-#     raise FileNotFoundError(
-#         "No registered COBRE MRI images found."
-#     )
-
-
-# # ----------------------------------------------------------------
-# # Check atlas
-# # ----------------------------------------------------------------
-
-# print("\n" + "-" * 70)
-# print("LOADING VERIFIED AAL ATLAS")
-# print("-" * 70)
-
-# if not os.path.exists(ATLAS_PATH):
-#     raise FileNotFoundError(
-#         f"AAL atlas not found:\n{ATLAS_PATH}"
-#     )
-
-# atlas_img = nib.load(
-#     ATLAS_PATH
-# )
-
-# print("Atlas:")
-# print(ATLAS_PATH)
-
-# print("\nAtlas shape:")
-# print(atlas_img.shape)
-
-# print("\nAtlas voxel size:")
-# print(atlas_img.header.get_zooms()[:3])
-
-
-# # ----------------------------------------------------------------
-# # Get atlas ROI labels
-# # ----------------------------------------------------------------
-
-# atlas_data = atlas_img.get_fdata()
-
-# roi_labels = np.unique(
-#     atlas_data
-# )
-
-# roi_labels = roi_labels[
-#     roi_labels > 0
-# ]
-
-# roi_labels = roi_labels.astype(
-#     int
-# )
-
-# print("\nNumber of non-zero atlas labels:")
-# print(len(roi_labels))
-
-# print("Minimum label:")
-# print(roi_labels.min())
-
-# print("Maximum label:")
-# print(roi_labels.max())
-
-
-# # ----------------------------------------------------------------
-# # Expected AAL atlas
-# # ----------------------------------------------------------------
-
-# EXPECTED_ROIS = 116
-
-# if len(roi_labels) != EXPECTED_ROIS:
-#     raise ValueError(
-#         f"Expected {EXPECTED_ROIS} AAL ROI labels, "
-#         f"but found {len(roi_labels)}."
-#     )
-
-# print(
-#     f"\nAAL ROI label verification: "
-#     f"{EXPECTED_ROIS}/{EXPECTED_ROIS} labels found."
-# )
-
-
-# # ----------------------------------------------------------------
-# # Create ROI masker
-# # ----------------------------------------------------------------
-
-# print("\n" + "-" * 70)
-# print("CREATING AAL ROI MASKER")
-# print("-" * 70)
-
-# masker = NiftiLabelsMasker(
-#     labels_img=atlas_img,
-#     standardize=False,
-#     resampling_target=None,
-#     background_label=0
-# )
-
-# print("Standardization : DISABLED")
-# print("Resampling       : DISABLED")
-# print("Interpolation    : Not required")
-# print("Background label : 0")
-
-
-# # ----------------------------------------------------------------
-# # Counters
-# # ----------------------------------------------------------------
-
-# successful = 0
-# failed = 0
-
-# all_feature_rows = []
-
-
-# # ----------------------------------------------------------------
-# # Process every subject
-# # ----------------------------------------------------------------
-
-# print("\n" + "=" * 70)
-# print("STARTING ROI FEATURE EXTRACTION")
-# print("=" * 70)
-
-# for mri_path in mri_files:
-
-#     filename = os.path.basename(
-#         mri_path
-#     )
-
-#     subject_id = filename.replace(
-#         "_mni.nii.gz",
-#         ""
-#     )
-
-#     output_csv = os.path.join(
-#         OUTPUT_DIR,
-#         f"{subject_id}_aal_features.csv"
-#     )
-
-#     print("\n" + "-" * 70)
-#     print("Subject:", subject_id)
-#     print("-" * 70)
-
-#     try:
-
-#         # --------------------------------------------------------
-#         # Load MRI
-#         # --------------------------------------------------------
-
-#         mri = nib.load(
-#             mri_path
-#         )
-
-#         print("\nMRI:")
-#         print("Path:", mri_path)
-
-#         print(
-#             "MRI shape:",
-#             mri.shape
-#         )
-
-#         print(
-#             "MRI voxel size:",
-#             mri.header.get_zooms()[:3]
-#         )
-
-
-#         # --------------------------------------------------------
-#         # Verify MRI geometry
-#         # --------------------------------------------------------
-
-#         if mri.shape != atlas_img.shape:
-
-#             raise ValueError(
-#                 f"Shape mismatch:\n"
-#                 f"MRI   : {mri.shape}\n"
-#                 f"Atlas : {atlas_img.shape}"
-#             )
-
-
-#         # --------------------------------------------------------
-#         # Verify voxel spacing
-#         # --------------------------------------------------------
-
-#         mri_spacing = (
-#             mri.header.get_zooms()[:3]
-#         )
-
-#         atlas_spacing = (
-#             atlas_img.header.get_zooms()[:3]
-#         )
-
-#         if not np.allclose(
-#             mri_spacing,
-#             atlas_spacing,
-#             atol=1e-5
-#         ):
-
-#             raise ValueError(
-#                 f"Voxel spacing mismatch:\n"
-#                 f"MRI   : {mri_spacing}\n"
-#                 f"Atlas : {atlas_spacing}"
-#             )
-
-
-#         # --------------------------------------------------------
-#         # Verify affine geometry
-#         # --------------------------------------------------------
-
-#         if not np.allclose(
-#             mri.affine,
-#             atlas_img.affine,
-#             atol=1e-3
-#         ):
-
-#             raise ValueError(
-#                 "Affine geometry mismatch between "
-#                 "MRI and AAL atlas."
-#             )
-
-
-#         print(
-#             "\nGeometry verification: PASSED"
-#         )
-
-
-#         # --------------------------------------------------------
-#         # Check MRI data
-#         # --------------------------------------------------------
-
-#         mri_data = mri.get_fdata(
-#             dtype=np.float32
-#         )
-
-#         if not np.all(
-#             np.isfinite(mri_data)
-#         ):
-
-#             raise ValueError(
-#                 "MRI contains NaN or infinite values."
-#             )
-
-
-#         # --------------------------------------------------------
-#         # Check that MRI contains non-zero voxels
-#         # --------------------------------------------------------
-
-#         nonzero_voxels = np.count_nonzero(
-#             mri_data
-#         )
-
-#         print(
-#             "Non-zero MRI voxels:",
-#             nonzero_voxels
-#         )
-
-#         if nonzero_voxels == 0:
-
-#             raise ValueError(
-#                 "MRI contains no non-zero voxels."
-#             )
-
-
-#         # --------------------------------------------------------
-#         # Extract mean intensity from each AAL ROI
-#         # --------------------------------------------------------
-
-#         print(
-#             "\nExtracting mean intensity "
-#             "for each AAL ROI..."
-#         )
-
-#         features = masker.fit_transform(
-#             mri
-#         )
-
-
-#         # --------------------------------------------------------
-#         # Convert to 1D feature vector
-#         # --------------------------------------------------------
-
-#         if features.ndim == 2:
-
-#             feature_vector = features[0]
-
-#         else:
-
-#             feature_vector = features
-
-
-#         # --------------------------------------------------------
-#         # Verify feature vector
-#         # --------------------------------------------------------
-
-#         print(
-#             "Extracted feature count:",
-#             len(feature_vector)
-#         )
-
-#         if len(feature_vector) != EXPECTED_ROIS:
-
-#             raise ValueError(
-#                 f"ROI feature count mismatch:\n"
-#                 f"Extracted : {len(feature_vector)}\n"
-#                 f"Expected  : {EXPECTED_ROIS}"
-#             )
-
-
-#         # --------------------------------------------------------
-#         # Check feature values
-#         # --------------------------------------------------------
-
-#         if not np.all(
-#             np.isfinite(feature_vector)
-#         ):
-
-#             raise ValueError(
-#                 "Feature vector contains "
-#                 "NaN or infinite values."
-#             )
-
-
-#         # --------------------------------------------------------
-#         # Create feature names
-#         # --------------------------------------------------------
-
-#         feature_names = [
-#             f"sMRI_AAL_{label}"
-#             for label in roi_labels
-#         ]
-
-
-#         # --------------------------------------------------------
-#         # Create subject dataframe
-#         # --------------------------------------------------------
-
-#         df = pd.DataFrame(
-#             [feature_vector],
-#             columns=feature_names
-#         )
-
-#         df.insert(
-#             0,
-#             "subject_id",
-#             subject_id
-#         )
-
-
-#         # --------------------------------------------------------
-#         # Verify dataframe
-#         # --------------------------------------------------------
-
-#         if df.shape != (
-#             1,
-#             EXPECTED_ROIS + 1
-#         ):
-
-#             raise ValueError(
-#                 f"Unexpected subject feature shape: "
-#                 f"{df.shape}"
-#             )
-
-
-#         # --------------------------------------------------------
-#         # Save subject feature CSV
-#         # --------------------------------------------------------
-
-#         df.to_csv(
-#             output_csv,
-#             index=False
-#         )
-
-#         print(
-#             "\nSubject features saved:"
-#         )
-
-#         print(
-#             output_csv
-#         )
-
-
-#         # --------------------------------------------------------
-#         # Store row
-#         # --------------------------------------------------------
-
-#         all_feature_rows.append(
-#             df
-#         )
-
-#         successful += 1
-
-#         print(
-#             "Status: SUCCESS"
-#         )
-
-
-#     except Exception as e:
-
-#         failed += 1
-
-#         print(
-#             "\nStatus: FAILED"
-#         )
-
-#         print(
-#             "Error:",
-#             str(e)
-#         )
-
-
-# # ----------------------------------------------------------------
-# # Create combined feature matrix
-# # ----------------------------------------------------------------
-
-# print("\n" + "=" * 70)
-# print("CREATING COMBINED AAL FEATURE MATRIX")
-# print("=" * 70)
-
-
-# combined_df = None
-
-# if len(all_feature_rows) > 0:
-
-#     combined_df = pd.concat(
-#         all_feature_rows,
-#         ignore_index=True
-#     )
-
-
-#     # ------------------------------------------------------------
-#     # Save combined matrix
-#     # ------------------------------------------------------------
-
-#     combined_path = os.path.join(
-#         OUTPUT_DIR,
-#         "COBRE_AAL_sMRI_features.csv"
-#     )
-
-#     combined_df.to_csv(
-#         combined_path,
-#         index=False
-#     )
-
-
-#     print(
-#         "\nCombined feature matrix saved:"
-#     )
-
-#     print(
-#         combined_path
-#     )
-
-
-#     # ------------------------------------------------------------
-#     # Matrix dimensions
-#     # ------------------------------------------------------------
-
-#     print(
-#         "\nCombined matrix shape:"
-#     )
-
-#     print(
-#         combined_df.shape
-#     )
-
-#     print(
-#         "\nSubjects:",
-#         combined_df.shape[0]
-#     )
-
-#     print(
-#         "Columns:",
-#         combined_df.shape[1]
-#     )
-
-#     print(
-#         "sMRI ROI features:",
-#         combined_df.shape[1] - 1
-#     )
-
-
-#     # ------------------------------------------------------------
-#     # Final matrix verification
-#     # ------------------------------------------------------------
-
-#     expected_shape = (
-#         len(mri_files),
-#         EXPECTED_ROIS + 1
-#     )
-
-#     print(
-#         "\nExpected matrix shape:"
-#     )
-
-#     print(
-#         expected_shape
-#     )
-
-
-#     if combined_df.shape == expected_shape:
-
-#         print(
-#             "Final matrix verification: PASSED"
-#         )
-
-#     else:
-
-#         print(
-#             "Final matrix verification: FAILED"
-#         )
-
-
-#     # ------------------------------------------------------------
-#     # Verify subject IDs
-#     # ------------------------------------------------------------
-
-#     unique_subjects = (
-#         combined_df["subject_id"]
-#         .nunique()
-#     )
-
-#     print(
-#         "\nUnique subjects:",
-#         unique_subjects
-#     )
-
-#     if unique_subjects != len(
-#         combined_df
-#     ):
-
-#         raise ValueError(
-#             "Duplicate subject IDs detected."
-#         )
-
-
-#     # ------------------------------------------------------------
-#     # Verify no missing values
-#     # ------------------------------------------------------------
-
-#     missing_values = (
-#         combined_df
-#         .isna()
-#         .sum()
-#         .sum()
-#     )
-
-#     print(
-#         "Missing values:",
-#         missing_values
-#     )
-
-#     if missing_values != 0:
-
-#         raise ValueError(
-#             "Combined feature matrix contains "
-#             "missing values."
-#         )
-
-
-# else:
-
-#     print(
-#         "\nNo successful feature extraction."
-#     )
-
-
-# # ----------------------------------------------------------------
-# # Final summary
-# # ----------------------------------------------------------------
-
-# print("\n" + "=" * 70)
-# print("AAL FEATURE EXTRACTION SUMMARY")
-# print("=" * 70)
-
-# print(
-#     "Total subjects :",
-#     len(mri_files)
-# )
-
-# print(
-#     "Successful     :",
-#     successful
-# )
-
-# print(
-#     "Failed         :",
-#     failed
-# )
-
-# if combined_df is not None:
-
-#     print(
-#         "ROI features   :",
-#         combined_df.shape[1] - 1
-#     )
-
-#     print(
-#         "Final matrix   :",
-#         combined_df.shape
-#     )
-
-
-# print("=" * 70)
-
-
-# # ----------------------------------------------------------------
-# # Final status
-# # ----------------------------------------------------------------
-
-# if (
-#     failed == 0
-#     and combined_df is not None
-#     and combined_df.shape
-#     == (len(mri_files), EXPECTED_ROIS + 1)
-# ):
-
-#     print(
-#         "BATCH AAL sMRI FEATURE EXTRACTION "
-#         "COMPLETED SUCCESSFULLY"
-#     )
-
-#     print(
-#         "\nExpected final result:"
-#     )
-
-#     print(
-#         f"{len(mri_files)} subjects × "
-#         f"{EXPECTED_ROIS} AAL ROI features"
-#     )
-
-# else:
-
-#     print(
-#         "BATCH AAL sMRI FEATURE EXTRACTION "
-#         "COMPLETED WITH ERRORS"
-#     )
-
-# print("=" * 70)
+# src\extract_aal_features.py
 
 import os
-import glob
+import re
 import numpy as np
 import pandas as pd
 import nibabel as nib
@@ -1473,8 +9,23 @@ from nilearn.maskers import NiftiLabelsMasker
 
 
 # ================================================================
-# COBRE MPRAGE 5-ECHO AAL-BASED sMRI ROI FEATURE EXTRACTION
+# COBRE MPRAGE 5-ECHO AAL sMRI ROI FEATURE EXTRACTION
+#
+# Generic downstream sMRI feature extraction.
+#
+# Subject cohort is obtained ONLY from:
+#   mprage_selection_manifest.csv
+#
+# One row:
+#   subject × echo
+#
+# Features:
+#   116 AAL ROI mean intensities
+#
+# No echo averaging is performed.
+# No feature standardization is performed here.
 # ================================================================
+
 
 print("=" * 70)
 print("COBRE MPRAGE 5-ECHO AAL sMRI ROI FEATURE EXTRACTION")
@@ -1486,39 +37,304 @@ print("=" * 70)
 # ================================================================
 
 MRI_DIR = (
-    r"processed_data\smri\mprage_5e_registered"
+    r"processed_data\smri"
+    r"\registered"
 )
 
 ATLAS_PATH = (
-    r"processed_data\smri\atlas\aal_mni"
-    r"\AAL_MNI152_2mm.nii.gz"
+    r"processed_data\smri\atlas"
+    r"\aal_mni\AAL_MNI152_2mm.nii.gz"
+)
+
+MANIFEST_PATH = (
+    r"processed_data\smri\mprage_selection"
+    r"\mprage_selection_manifest.csv"
 )
 
 OUTPUT_DIR = (
-    r"processed_data\smri\features\aal_5e"
+    r"processed_data\smri\features"
+    r"\aal_5e"
 )
 
-os.makedirs(
+COMBINED_OUTPUT = os.path.join(
     OUTPUT_DIR,
-    exist_ok=True
+    "COBRE_MPRAGE_5E_AAL_sMRI_features.csv"
 )
 
 
 # ================================================================
-# EXPECTED DATASET
+# CONFIGURATION
 # ================================================================
 
-EXPECTED_SUBJECTS = 15
-EXPECTED_ECHOES = 5
+EXPECTED_ECHOES = [1, 2, 3, 4, 5]
 EXPECTED_ROIS = 116
 
-EXPECTED_ECHO_FILES = (
-    EXPECTED_SUBJECTS * EXPECTED_ECHOES
+FILE_PATTERN = re.compile(
+    r"^(A\d+)_echo([1-5])_mni\.nii\.gz$"
 )
+
+OUTPUT_PATTERN = re.compile(
+    r"^(A\d+)_echo([1-5])_aal_features\.csv$"
+)
+
+GEOMETRY_ATOL = 1e-5
+AFFINE_ATOL = 1e-3
 
 
 # ================================================================
-# HEADER
+# HELPERS
+# ================================================================
+
+def fail(message):
+    raise RuntimeError(message)
+
+
+def load_manifest_subjects():
+
+    if not os.path.isfile(MANIFEST_PATH):
+        raise FileNotFoundError(
+            f"Selection manifest not found:\n{MANIFEST_PATH}"
+        )
+
+    manifest = pd.read_csv(
+        MANIFEST_PATH
+    )
+
+    required_columns = {
+        "subject_id",
+        "selection_status"
+    }
+
+    missing_columns = (
+        required_columns
+        - set(manifest.columns)
+    )
+
+    if missing_columns:
+        raise ValueError(
+            "Selection manifest is missing required columns: "
+            f"{sorted(missing_columns)}"
+        )
+
+    selected = manifest[
+        manifest["selection_status"]
+        .astype(str)
+        .str.upper()
+        .eq("SELECTED")
+    ].copy()
+
+    if selected.empty:
+        raise ValueError(
+            "No SELECTED subjects found in selection manifest."
+        )
+
+    selected_subjects = (
+        selected["subject_id"]
+        .astype(str)
+        .str.strip()
+    )
+
+    if selected_subjects.eq("").any():
+        raise ValueError(
+            "Selection manifest contains empty subject IDs."
+        )
+
+    if selected_subjects.duplicated().any():
+        duplicates = sorted(
+            selected_subjects[
+                selected_subjects.duplicated()
+            ].unique()
+        )
+
+        raise ValueError(
+            "Multiple SELECTED rows found for subject(s): "
+            f"{duplicates}"
+        )
+
+    subjects = sorted(
+        selected_subjects.unique()
+    )
+
+    return subjects
+
+
+def validate_nifti_geometry(
+    mri_img,
+    atlas_img,
+    subject_id,
+    echo
+):
+
+    if mri_img.shape != atlas_img.shape:
+
+        raise ValueError(
+            f"{subject_id} Echo {echo}: "
+            "MRI/AAL shape mismatch. "
+            f"MRI={mri_img.shape}, "
+            f"AAL={atlas_img.shape}"
+        )
+
+    mri_spacing = (
+        mri_img.header.get_zooms()[:3]
+    )
+
+    atlas_spacing = (
+        atlas_img.header.get_zooms()[:3]
+    )
+
+    if not np.allclose(
+        mri_spacing,
+        atlas_spacing,
+        atol=GEOMETRY_ATOL
+    ):
+
+        raise ValueError(
+            f"{subject_id} Echo {echo}: "
+            "MRI/AAL spacing mismatch."
+        )
+
+    if not np.allclose(
+        mri_img.affine,
+        atlas_img.affine,
+        atol=AFFINE_ATOL
+    ):
+
+        raise ValueError(
+            f"{subject_id} Echo {echo}: "
+            "MRI/AAL affine mismatch."
+        )
+
+
+def validate_existing_feature_csv(
+    csv_path,
+    subject_id,
+    echo,
+    feature_names
+):
+
+    if not os.path.isfile(csv_path):
+        return None
+
+    try:
+
+        df = pd.read_csv(
+            csv_path
+        )
+
+        expected_columns = [
+            "subject_id",
+            "echo"
+        ] + feature_names
+
+        if list(df.columns) != expected_columns:
+            return None
+
+        if df.shape != (
+            1,
+            len(expected_columns)
+        ):
+            return None
+
+        if str(df.iloc[0]["subject_id"]) != subject_id:
+            return None
+
+        if int(df.iloc[0]["echo"]) != echo:
+            return None
+
+        values = df[
+            feature_names
+        ].to_numpy(
+            dtype=np.float64
+        )
+
+        if not np.all(
+            np.isfinite(values)
+        ):
+            return None
+
+        return df
+
+    except Exception:
+        return None
+
+
+def validate_atlas(atlas_img):
+
+    atlas_data = atlas_img.get_fdata(
+        dtype=np.float32
+    )
+
+    if atlas_data.size == 0:
+        raise ValueError(
+            "AAL atlas is empty."
+        )
+
+    if not np.all(
+        np.isfinite(atlas_data)
+    ):
+        raise ValueError(
+            "AAL atlas contains NaN or infinite values."
+        )
+
+    rounded = np.rint(
+        atlas_data
+    )
+
+    max_error = np.max(
+        np.abs(
+            atlas_data - rounded
+        )
+    )
+
+    if max_error > 1e-5:
+
+        raise ValueError(
+            "AAL atlas contains non-integer labels."
+        )
+
+    positive_labels = np.unique(
+        rounded[rounded > 0]
+    ).astype(np.int32)
+
+    expected_labels = np.arange(
+        1,
+        EXPECTED_ROIS + 1,
+        dtype=np.int32
+    )
+
+    if not np.array_equal(
+        positive_labels,
+        expected_labels
+    ):
+
+        missing = sorted(
+            set(expected_labels.tolist())
+            - set(positive_labels.tolist())
+        )
+
+        unexpected = sorted(
+            set(positive_labels.tolist())
+            - set(expected_labels.tolist())
+        )
+
+        raise ValueError(
+            "AAL label validation failed.\n"
+            f"Missing labels    : {missing}\n"
+            f"Unexpected labels : {unexpected}"
+        )
+
+    if np.any(
+        atlas_data < 0
+    ):
+        raise ValueError(
+            "AAL atlas contains negative labels."
+        )
+
+    return expected_labels
+
+
+# ================================================================
+# PATH CHECKS
 # ================================================================
 
 print("\n" + "-" * 70)
@@ -1531,226 +347,86 @@ print(MRI_DIR)
 print("\nAAL atlas:")
 print(ATLAS_PATH)
 
+print("\nSelection manifest:")
+print(MANIFEST_PATH)
+
 print("\nOutput directory:")
 print(OUTPUT_DIR)
 
-print("\nExpected subjects :", EXPECTED_SUBJECTS)
-print("Expected echoes   :", EXPECTED_ECHOES)
-print("Expected ROIs     :", EXPECTED_ROIS)
-print(
-    "Expected MRI files:",
-    EXPECTED_ECHO_FILES
-)
-
-
-# ================================================================
-# CHECK MRI DIRECTORY
-# ================================================================
 
 if not os.path.isdir(MRI_DIR):
 
     raise FileNotFoundError(
-        f"\nRegistered MRI directory not found:\n{MRI_DIR}"
+        f"MNI MRI directory not found:\n{MRI_DIR}"
     )
 
 
-# ================================================================
-# FIND ALL REGISTERED 5-ECHO MRI FILES
-# ================================================================
-
-mri_files = sorted(
-    glob.glob(
-        os.path.join(
-            MRI_DIR,
-            "A*_echo*_registered.nii.gz"
-        )
-    )
-)
-
-
-print("\n" + "-" * 70)
-print("REGISTERED MRI FILE CHECK")
-print("-" * 70)
-
-print(
-    "Registered 5-echo MRI files found:",
-    len(mri_files)
-)
-
-
-if len(mri_files) == 0:
+if not os.path.isfile(ATLAS_PATH):
 
     raise FileNotFoundError(
-        "\nNo registered 5-echo MRI files found.\n"
-        f"Expected location:\n{MRI_DIR}\n"
-        "\nExpected filename pattern:\n"
-        "A*_echo*_registered.nii.gz"
+        f"AAL atlas not found:\n{ATLAS_PATH}"
     )
 
 
-if len(mri_files) != EXPECTED_ECHO_FILES:
+os.makedirs(
+    OUTPUT_DIR,
+    exist_ok=True
+)
 
-    raise ValueError(
-        "\nUnexpected number of registered MRI files.\n"
-        f"Expected : {EXPECTED_ECHO_FILES}\n"
-        f"Found    : {len(mri_files)}"
-    )
 
+# ================================================================
+# LOAD CURRENT SUBJECT COHORT FROM MANIFEST
+# ================================================================
+
+print("\n" + "=" * 70)
+print("LOADING CURRENT SUBJECT COHORT")
+print("=" * 70)
+
+subjects = load_manifest_subjects()
+
+EXPECTED_SUBJECTS = len(
+    subjects
+)
+
+EXPECTED_FILES = (
+    EXPECTED_SUBJECTS
+    * len(EXPECTED_ECHOES)
+)
 
 print(
-    "File count verification: PASS"
+    "Selected subjects:",
+    EXPECTED_SUBJECTS
 )
-
-
-# ================================================================
-# DISCOVER SUBJECTS AND ECHOES
-# ================================================================
-
-subject_echo_map = {}
-
-for path in mri_files:
-
-    filename = os.path.basename(path)
-
-    # Example:
-    # A00028408_echo1_registered.nii.gz
-
-    parts = filename.split("_")
-
-    if len(parts) < 3:
-
-        raise ValueError(
-            f"Unexpected filename format:\n{filename}"
-        )
-
-    subject_id = parts[0]
-
-    echo_part = parts[1]
-
-    if not echo_part.startswith("echo"):
-
-        raise ValueError(
-            f"Could not determine echo number:\n{filename}"
-        )
-
-    try:
-
-        echo_number = int(
-            echo_part.replace(
-                "echo",
-                ""
-            )
-        )
-
-    except ValueError:
-
-        raise ValueError(
-            f"Invalid echo number:\n{filename}"
-        )
-
-
-    if echo_number < 1 or echo_number > EXPECTED_ECHOES:
-
-        raise ValueError(
-            f"Unexpected echo number in:\n{filename}"
-        )
-
-
-    if subject_id not in subject_echo_map:
-
-        subject_echo_map[subject_id] = []
-
-    subject_echo_map[subject_id].append(
-        echo_number
-    )
-
-
-# ================================================================
-# VERIFY SUBJECT / ECHO ORGANIZATION
-# ================================================================
-
-subjects = sorted(
-    subject_echo_map.keys()
-)
-
-
-print("\n" + "-" * 70)
-print("SUBJECT / ECHO VERIFICATION")
-print("-" * 70)
 
 print(
-    "Unique subjects found:",
-    len(subjects)
+    "Expected echoes:",
+    EXPECTED_ECHOES
 )
 
-
-if len(subjects) != EXPECTED_SUBJECTS:
-
-    raise ValueError(
-        "\nUnexpected number of subjects.\n"
-        f"Expected : {EXPECTED_SUBJECTS}\n"
-        f"Found    : {len(subjects)}"
-    )
-
-
-for subject_id in subjects:
-
-    echoes = sorted(
-        subject_echo_map[subject_id]
-    )
-
-    print(
-        f"{subject_id}: echoes {echoes}"
-    )
-
-    if echoes != list(
-        range(
-            1,
-            EXPECTED_ECHOES + 1
-        )
-    ):
-
-        raise ValueError(
-            f"\nSubject {subject_id} does not have "
-            f"all five echoes.\n"
-            f"Found echoes: {echoes}"
-        )
-
-
 print(
-    "\nSubject / echo verification: PASS"
+    "Expected MRI files:",
+    EXPECTED_FILES
 )
 
 
 # ================================================================
-# CHECK AAL ATLAS
+# LOAD AND VERIFY AAL ATLAS
 # ================================================================
 
 print("\n" + "=" * 70)
 print("LOADING VERIFIED AAL ATLAS")
 print("=" * 70)
 
-
-if not os.path.exists(ATLAS_PATH):
-
-    raise FileNotFoundError(
-        f"\nAAL atlas not found:\n{ATLAS_PATH}"
-    )
-
-
 atlas_img = nib.load(
     ATLAS_PATH
 )
 
-
-atlas_data = atlas_img.get_fdata()
-
-
-print("\nAtlas:")
-print(ATLAS_PATH)
+roi_labels = validate_atlas(
+    atlas_img
+)
 
 print(
-    "\nAtlas shape:",
+    "Atlas shape:",
     atlas_img.shape
 )
 
@@ -1760,107 +436,22 @@ print(
 )
 
 print(
-    "Atlas affine:"
-)
-
-print(
-    atlas_img.affine
-)
-
-
-# ================================================================
-# VERIFY AAL LABELS
-# ================================================================
-
-print("\n" + "-" * 70)
-print("VERIFYING AAL LABELS")
-print("-" * 70)
-
-
-if not np.all(
-    np.isfinite(atlas_data)
-):
-
-    raise ValueError(
-        "AAL atlas contains NaN or infinite values."
-    )
-
-
-rounded_atlas = np.rint(
-    atlas_data
-)
-
-max_integer_error = np.max(
-    np.abs(
-        atlas_data - rounded_atlas
-    )
-)
-
-
-print(
-    "Maximum integer deviation:",
-    max_integer_error
-)
-
-
-if max_integer_error >= 1e-5:
-
-    raise ValueError(
-        "AAL atlas contains non-integer labels."
-    )
-
-
-roi_labels = np.unique(
-    rounded_atlas
-)
-
-roi_labels = roi_labels[
-    roi_labels > 0
-]
-
-roi_labels = roi_labels.astype(
-    np.int32
-)
-
-
-print(
-    "Positive AAL labels:",
+    "AAL ROIs:",
     len(roi_labels)
 )
 
 print(
-    "Minimum label:",
-    roi_labels.min()
-)
-
-print(
-    "Maximum label:",
-    roi_labels.max()
-)
-
-
-if len(roi_labels) != EXPECTED_ROIS:
-
-    raise ValueError(
-        "\nUnexpected number of AAL ROIs.\n"
-        f"Expected : {EXPECTED_ROIS}\n"
-        f"Found    : {len(roi_labels)}"
-    )
-
-
-print(
-    "\nAAL ROI verification: PASS"
+    "AAL label verification: PASS"
 )
 
 
 # ================================================================
-# CREATE NILEARN MASKER
+# CREATE MASKER
 # ================================================================
 
 print("\n" + "-" * 70)
 print("CREATING AAL ROI MASKER")
 print("-" * 70)
-
 
 masker = NiftiLabelsMasker(
     labels_img=atlas_img,
@@ -1868,7 +459,6 @@ masker = NiftiLabelsMasker(
     resampling_target=None,
     background_label=0
 )
-
 
 print("Standardization : DISABLED")
 print("Resampling      : DISABLED")
@@ -1884,28 +474,188 @@ feature_names = [
     for label in roi_labels
 ]
 
+if len(
+    set(feature_names)
+) != EXPECTED_ROIS:
+
+    raise RuntimeError(
+        "AAL feature names are not unique."
+    )
+
+
+if not all(
+    name.startswith("sMRI_AAL_")
+    for name in feature_names
+):
+
+    raise RuntimeError(
+        "Invalid AAL feature naming."
+    )
+
 
 # ================================================================
-# COUNTERS
+# DISCOVER CURRENT MNI FILES
 # ================================================================
+
+print("\n" + "=" * 70)
+print("DISCOVERING CURRENT MNI MRI FILES")
+print("=" * 70)
+
+all_mri_files = sorted(
+    [
+        os.path.join(
+            MRI_DIR,
+            filename
+        )
+        for filename in os.listdir(MRI_DIR)
+        if os.path.isfile(
+            os.path.join(
+                MRI_DIR,
+                filename
+            )
+        )
+    ]
+)
+
+current_mri_files = []
+unexpected_current_files = []
+
+for path in all_mri_files:
+
+    filename = os.path.basename(
+        path
+    )
+
+    match = FILE_PATTERN.match(
+        filename
+    )
+
+    if match is None:
+        continue
+
+    subject_id = match.group(1)
+    echo = int(
+        match.group(2)
+    )
+
+    if subject_id in subjects:
+
+        current_mri_files.append(
+            path
+        )
+
+    else:
+
+        unexpected_current_files.append(
+            filename
+        )
+
+
+print(
+    "Current-cohort MRI files:",
+    len(current_mri_files)
+)
+
+print(
+    "Legacy/unrelated MRI files ignored:",
+    len(unexpected_current_files)
+)
+
+
+# ================================================================
+# EXACT SUBJECT/ECHO FILE VALIDATION
+# ================================================================
+
+expected_pairs = {
+    (subject, echo)
+    for subject in subjects
+    for echo in EXPECTED_ECHOES
+}
+
+actual_pairs = set()
+
+for path in current_mri_files:
+
+    filename = os.path.basename(
+        path
+    )
+
+    match = FILE_PATTERN.match(
+        filename
+    )
+
+    if match is None:
+        continue
+
+    actual_pairs.add(
+        (
+            match.group(1),
+            int(match.group(2))
+        )
+    )
+
+
+missing_pairs = sorted(
+    expected_pairs - actual_pairs
+)
+
+unexpected_pairs = sorted(
+    actual_pairs - expected_pairs
+)
+
+if missing_pairs:
+
+    raise RuntimeError(
+        "Missing expected MNI MRI files:\n"
+        + "\n".join(
+            f"{s} Echo {e}"
+            for s, e in missing_pairs
+        )
+    )
+
+if unexpected_pairs:
+
+    raise RuntimeError(
+        "Unexpected subject/echo pairs found:\n"
+        + "\n".join(
+            f"{s} Echo {e}"
+            for s, e in unexpected_pairs
+        )
+    )
+
+
+if len(current_mri_files) != EXPECTED_FILES:
+
+    raise RuntimeError(
+        "Incorrect current MNI MRI file count.\n"
+        f"Expected: {EXPECTED_FILES}\n"
+        f"Found   : {len(current_mri_files)}"
+    )
+
+
+print(
+    "Subject/echo file organization: PASS"
+)
+
+
+# ================================================================
+# EXTRACTION
+# ================================================================
+
+print("\n" + "=" * 70)
+print("STARTING AAL ROI EXTRACTION")
+print("=" * 70)
 
 successful = 0
 failed = 0
 
 all_feature_rows = []
 
-
-# ================================================================
-# START EXTRACTION
-# ================================================================
-
-print("\n" + "=" * 70)
-print("STARTING 5-ECHO AAL ROI FEATURE EXTRACTION")
-print("=" * 70)
+failed_files = []
 
 
 for index, mri_path in enumerate(
-    mri_files,
+    sorted(current_mri_files),
     start=1
 ):
 
@@ -1913,21 +663,18 @@ for index, mri_path in enumerate(
         mri_path
     )
 
-    parts = filename.split("_")
-
-    subject_id = parts[0]
-
-    echo_number = int(
-        parts[1].replace(
-            "echo",
-            ""
-        )
+    match = FILE_PATTERN.match(
+        filename
     )
 
+    subject_id = match.group(1)
+    echo_number = int(
+        match.group(2)
+    )
 
     print("\n" + "-" * 70)
     print(
-        f"FILE {index}/{len(mri_files)}"
+        f"FILE {index}/{EXPECTED_FILES}"
     )
     print("-" * 70)
 
@@ -1941,25 +688,56 @@ for index, mri_path in enumerate(
         echo_number
     )
 
-    print(
-        "Input:",
-        mri_path
-    )
-
-
     try:
 
-        # ========================================================
+        # --------------------------------------------------------
+        # OUTPUT PATH
+        # --------------------------------------------------------
+
+        output_csv = os.path.join(
+            OUTPUT_DIR,
+            f"{subject_id}_echo{echo_number}_aal_features.csv"
+        )
+
+
+        # --------------------------------------------------------
+        # REUSE VALID EXISTING FEATURE FILE
+        # --------------------------------------------------------
+
+        existing_df = (
+            validate_existing_feature_csv(
+                output_csv,
+                subject_id,
+                echo_number,
+                feature_names
+            )
+        )
+
+        if existing_df is not None:
+
+            print(
+                "Existing valid feature file: REUSED"
+            )
+
+            all_feature_rows.append(
+                existing_df
+            )
+
+            successful += 1
+
+            continue
+
+
+        # --------------------------------------------------------
         # LOAD MRI
-        # ========================================================
+        # --------------------------------------------------------
 
         mri = nib.load(
             mri_path
         )
 
-
-        print("\nMRI shape:")
         print(
+            "MRI shape:",
             mri.shape
         )
 
@@ -1969,83 +747,55 @@ for index, mri_path in enumerate(
         )
 
 
-        # ========================================================
-        # GEOMETRY CHECK
-        # ========================================================
+        # --------------------------------------------------------
+        # VERIFY RAS
+        # --------------------------------------------------------
 
-        shape_match = (
-            mri.shape
-            == atlas_img.shape
+        orientation = (
+            nib.aff2axcodes(
+                mri.affine
+            )
         )
 
-
-        spacing_match = np.allclose(
-            mri.header.get_zooms()[:3],
-            atlas_img.header.get_zooms()[:3],
-            atol=1e-5
-        )
-
-
-        affine_match = np.allclose(
-            mri.affine,
-            atlas_img.affine,
-            atol=1e-3
-        )
-
-
-        print("\nGeometry:")
-        print(
-            "Shape  :",
-            "PASS" if shape_match else "FAIL"
-        )
-
-        print(
-            "Spacing:",
-            "PASS" if spacing_match else "FAIL"
-        )
-
-        print(
-            "Affine :",
-            "PASS" if affine_match else "FAIL"
-        )
-
-
-        if not shape_match:
+        if orientation != (
+            "R",
+            "A",
+            "S"
+        ):
 
             raise ValueError(
-                "MRI/AAL shape mismatch."
+                f"MRI is not RAS oriented: "
+                f"{orientation}"
             )
 
 
-        if not spacing_match:
+        # --------------------------------------------------------
+        # VERIFY MRI/AAL GEOMETRY
+        # --------------------------------------------------------
 
-            raise ValueError(
-                "MRI/AAL voxel spacing mismatch."
-            )
+        validate_nifti_geometry(
+            mri,
+            atlas_img,
+            subject_id,
+            echo_number
+        )
+
+        print(
+            "MRI/AAL geometry: PASS"
+        )
 
 
-        if not affine_match:
-
-            raise ValueError(
-                "MRI/AAL affine mismatch."
-            )
-
-
-        # ========================================================
+        # --------------------------------------------------------
         # MRI DATA VALIDATION
-        # ========================================================
+        # --------------------------------------------------------
 
         mri_data = mri.get_fdata(
             dtype=np.float32
         )
 
-
-        finite_check = np.all(
+        if not np.all(
             np.isfinite(mri_data)
-        )
-
-
-        if not finite_check:
+        ):
 
             raise ValueError(
                 "MRI contains NaN or infinite values."
@@ -2056,12 +806,10 @@ for index, mri_path in enumerate(
             mri_data
         )
 
-
         print(
             "Non-zero MRI voxels:",
             f"{nonzero_voxels:,}"
         )
-
 
         if nonzero_voxels == 0:
 
@@ -2070,76 +818,54 @@ for index, mri_path in enumerate(
             )
 
 
-        print(
-            "MRI data validation: PASS"
-        )
-
-
-        # ========================================================
-        # EXTRACT AAL FEATURES
-        # ========================================================
-
-        print(
-            "\nExtracting 116 AAL ROI mean intensities..."
-        )
-
+        # --------------------------------------------------------
+        # EXTRACT AAL MEANS
+        # --------------------------------------------------------
 
         features = masker.fit_transform(
             mri
         )
 
-
-        if features.ndim == 2:
-
-            feature_vector = features[0]
-
-        else:
-
-            feature_vector = features
-
-
-        # ========================================================
-        # FEATURE COUNT
-        # ========================================================
-
-        print(
-            "Extracted features:",
-            len(feature_vector)
-        )
-
-
-        if len(feature_vector) != EXPECTED_ROIS:
+        if features.ndim != 2:
 
             raise ValueError(
-                "\nUnexpected feature count.\n"
-                f"Expected : {EXPECTED_ROIS}\n"
-                f"Extracted: {len(feature_vector)}"
+                f"Unexpected masker output dimensions: "
+                f"{features.shape}"
             )
 
+        if features.shape != (
+            1,
+            EXPECTED_ROIS
+        ):
 
-        # ========================================================
-        # FEATURE VALUE CHECK
-        # ========================================================
+            raise ValueError(
+                "Unexpected ROI feature shape: "
+                f"{features.shape}"
+            )
+
+        feature_vector = (
+            features[0]
+        )
+
 
         if not np.all(
             np.isfinite(feature_vector)
         ):
 
             raise ValueError(
-                "Extracted feature vector contains "
+                "Feature vector contains "
                 "NaN or infinite values."
             )
 
 
-        # ========================================================
-        # CREATE DATAFRAME
-        # ========================================================
+        # --------------------------------------------------------
+        # CREATE FEATURE ROW
+        # --------------------------------------------------------
 
         row = {
             "subject_id": subject_id,
             "echo": echo_number
         }
-
 
         for feature_name, value in zip(
             feature_names,
@@ -2152,18 +878,21 @@ for index, mri_path in enumerate(
 
 
         df = pd.DataFrame(
-            [row]
+            [row],
+            columns=[
+                "subject_id",
+                "echo"
+            ] + feature_names
         )
 
 
-        # ========================================================
-        # VERIFY DATAFRAME
-        # ========================================================
+        # --------------------------------------------------------
+        # VERIFY ROW
+        # --------------------------------------------------------
 
         expected_columns = (
-            EXPECTED_ROIS + 2
+            2 + EXPECTED_ROIS
         )
-
 
         if df.shape != (
             1,
@@ -2171,51 +900,48 @@ for index, mri_path in enumerate(
         ):
 
             raise ValueError(
-                "\nUnexpected feature row shape.\n"
-                f"Expected: (1, {expected_columns})\n"
-                f"Found   : {df.shape}"
+                f"Unexpected feature row shape: "
+                f"{df.shape}"
             )
 
 
-        # ========================================================
-        # SAVE INDIVIDUAL SUBJECT-ECHO FILE
-        # ========================================================
+        if not np.all(
+            np.isfinite(
+                df[feature_names]
+                .to_numpy(
+                    dtype=np.float64
+                )
+            )
+        ):
 
-        output_csv = os.path.join(
-            OUTPUT_DIR,
-            f"{subject_id}_echo{echo_number}_aal_features.csv"
-        )
+            raise ValueError(
+                "Saved feature row contains "
+                "non-finite values."
+            )
 
+
+        # --------------------------------------------------------
+        # SAVE INDIVIDUAL CSV
+        # --------------------------------------------------------
 
         df.to_csv(
             output_csv,
             index=False
         )
 
-
         print(
-            "\nFeature file saved:"
-        )
-
-        print(
+            "Feature file saved:",
             output_csv
         )
-
-
-        # ========================================================
-        # STORE ROW
-        # ========================================================
 
         all_feature_rows.append(
             df
         )
 
-
         successful += 1
 
-
         print(
-            "\nStatus: SUCCESS"
+            "Status: SUCCESS"
         )
 
 
@@ -2223,9 +949,16 @@ for index, mri_path in enumerate(
 
         failed += 1
 
+        failed_files.append(
+            (
+                subject_id,
+                echo_number,
+                str(e)
+            )
+        )
 
         print(
-            "\nStatus: FAILED"
+            "Status: FAILED"
         )
 
         print(
@@ -2235,30 +968,59 @@ for index, mri_path in enumerate(
 
 
 # ================================================================
-# COMBINE ALL FEATURES
+# EXTRACTION RESULT CHECK
 # ================================================================
 
 print("\n" + "=" * 70)
-print("CREATING COMBINED 5-ECHO AAL FEATURE MATRIX")
+print("EXTRACTION RESULT")
 print("=" * 70)
 
+print(
+    "Successful:",
+    successful
+)
 
-if len(all_feature_rows) == 0:
+print(
+    "Failed:",
+    failed
+)
+
+
+if failed != 0:
+
+    print("\nFailed files:")
+
+    for subject_id, echo, error in failed_files:
+
+        print(
+            f"{subject_id} Echo {echo}: {error}"
+        )
 
     raise RuntimeError(
-        "No successful feature extraction occurred."
+        f"AAL extraction failed for {failed} file(s)."
     )
 
+
+if successful != EXPECTED_FILES:
+
+    raise RuntimeError(
+        "Successful extraction count does not match "
+        f"expected {EXPECTED_FILES}."
+    )
+
+
+# ================================================================
+# COMBINE FEATURE MATRIX
+# ================================================================
+
+print("\n" + "=" * 70)
+print("CREATING COMBINED FEATURE MATRIX")
+print("=" * 70)
 
 combined_df = pd.concat(
     all_feature_rows,
     ignore_index=True
 )
-
-
-# ================================================================
-# SORT MATRIX
-# ================================================================
 
 combined_df = combined_df.sort_values(
     by=[
@@ -2271,17 +1033,170 @@ combined_df = combined_df.sort_values(
 
 
 # ================================================================
-# COMBINED OUTPUT
+# FINAL MATRIX STRUCTURE
 # ================================================================
 
-combined_path = os.path.join(
-    OUTPUT_DIR,
-    "COBRE_MPRAGE_5E_AAL_sMRI_features.csv"
+expected_columns = [
+    "subject_id",
+    "echo"
+] + feature_names
+
+if list(
+    combined_df.columns
+) != expected_columns:
+
+    raise RuntimeError(
+        "Final feature column structure is incorrect."
+    )
+
+
+expected_shape = (
+    EXPECTED_FILES,
+    2 + EXPECTED_ROIS
 )
 
+if combined_df.shape != expected_shape:
+
+    raise RuntimeError(
+        "Unexpected final matrix shape.\n"
+        f"Expected: {expected_shape}\n"
+        f"Found   : {combined_df.shape}"
+    )
+
+
+# ================================================================
+# FINAL SUBJECT / ECHO CHECKS
+# ================================================================
+
+matrix_subjects = set(
+    combined_df[
+        "subject_id"
+    ].astype(str)
+)
+
+if matrix_subjects != set(subjects):
+
+    missing_subjects = sorted(
+        set(subjects)
+        - matrix_subjects
+    )
+
+    unexpected_subjects = sorted(
+        matrix_subjects
+        - set(subjects)
+    )
+
+    raise RuntimeError(
+        "Final matrix subject mismatch.\n"
+        f"Missing subjects    : {missing_subjects}\n"
+        f"Unexpected subjects : {unexpected_subjects}"
+    )
+
+
+matrix_echoes = sorted(
+    combined_df[
+        "echo"
+    ].astype(int).unique()
+)
+
+if matrix_echoes != EXPECTED_ECHOES:
+
+    raise RuntimeError(
+        "Final matrix does not contain "
+        "exactly echoes 1-5."
+    )
+
+
+expected_pairs = {
+    (subject, echo)
+    for subject in subjects
+    for echo in EXPECTED_ECHOES
+}
+
+actual_pairs = set(
+    zip(
+        combined_df[
+            "subject_id"
+        ].astype(str),
+
+        combined_df[
+            "echo"
+        ].astype(int)
+    )
+)
+
+if actual_pairs != expected_pairs:
+
+    missing_pairs = sorted(
+        expected_pairs
+        - actual_pairs
+    )
+
+    unexpected_pairs = sorted(
+        actual_pairs
+        - expected_pairs
+    )
+
+    raise RuntimeError(
+        "Final subject/echo matrix mismatch.\n"
+        f"Missing pairs    : {missing_pairs}\n"
+        f"Unexpected pairs : {unexpected_pairs}"
+    )
+
+
+duplicate_pairs = combined_df.duplicated(
+    subset=[
+        "subject_id",
+        "echo"
+    ]
+).sum()
+
+if duplicate_pairs != 0:
+
+    raise RuntimeError(
+        "Duplicate subject/echo pairs detected."
+    )
+
+
+# ================================================================
+# FINAL FEATURE VALIDATION
+# ================================================================
+
+feature_matrix = combined_df[
+    feature_names
+].to_numpy(
+    dtype=np.float64
+)
+
+if not np.all(
+    np.isfinite(feature_matrix)
+):
+
+    raise RuntimeError(
+        "Final feature matrix contains "
+        "NaN or infinite values."
+    )
+
+
+missing_values = (
+    combined_df.isna()
+    .sum()
+    .sum()
+)
+
+if missing_values != 0:
+
+    raise RuntimeError(
+        f"Final matrix contains {missing_values} missing values."
+    )
+
+
+# ================================================================
+# SAVE COMBINED MATRIX
+# ================================================================
 
 combined_df.to_csv(
-    combined_path,
+    COMBINED_OUTPUT,
     index=False
 )
 
@@ -2291,378 +1206,104 @@ print(
 )
 
 print(
-    combined_path
+    COMBINED_OUTPUT
 )
 
 
 # ================================================================
-# MATRIX DIMENSIONS
-# ================================================================
-
-print(
-    "\nCombined matrix shape:"
-)
-
-print(
-    combined_df.shape
-)
-
-
-print(
-    "\nRows:",
-    combined_df.shape[0]
-)
-
-print(
-    "Columns:",
-    combined_df.shape[1]
-)
-
-print(
-    "Subject/echo columns:",
-    2
-)
-
-print(
-    "AAL ROI features:",
-    combined_df.shape[1] - 2
-)
-
-
-# ================================================================
-# EXPECTED MATRIX SHAPE
-# ================================================================
-
-expected_shape = (
-    EXPECTED_ECHO_FILES,
-    EXPECTED_ROIS + 2
-)
-
-
-print(
-    "\nExpected matrix shape:"
-)
-
-print(
-    expected_shape
-)
-
-
-if combined_df.shape == expected_shape:
-
-    print(
-        "Matrix dimension verification: PASS"
-    )
-
-else:
-
-    print(
-        "Matrix dimension verification: FAIL"
-    )
-
-    raise ValueError(
-        "\nUnexpected final feature matrix shape."
-    )
-
-
-# ================================================================
-# VERIFY SUBJECT COUNT
-# ================================================================
-
-unique_subjects = (
-    combined_df[
-        "subject_id"
-    ].nunique()
-)
-
-
-print(
-    "\nUnique subjects:",
-    unique_subjects
-)
-
-
-if unique_subjects != EXPECTED_SUBJECTS:
-
-    raise ValueError(
-        "\nUnexpected subject count.\n"
-        f"Expected: {EXPECTED_SUBJECTS}\n"
-        f"Found   : {unique_subjects}"
-    )
-
-
-# ================================================================
-# VERIFY ECHO COUNT
-# ================================================================
-
-unique_echoes = sorted(
-    combined_df[
-        "echo"
-    ].unique()
-)
-
-
-print(
-    "Unique echoes:",
-    unique_echoes
-)
-
-
-if unique_echoes != list(
-    range(
-        1,
-        EXPECTED_ECHOES + 1
-    )
-):
-
-    raise ValueError(
-        "\nEcho verification failed."
-    )
-
-
-# ================================================================
-# VERIFY EVERY SUBJECT HAS 5 ECHOES
-# ================================================================
-
-echo_counts = (
-    combined_df
-    .groupby(
-        "subject_id"
-    )["echo"]
-    .nunique()
-)
-
-
-if not np.all(
-    echo_counts.values
-    == EXPECTED_ECHOES
-):
-
-    raise ValueError(
-        "\nSome subjects do not have "
-        "all five echoes."
-    )
-
-
-print(
-    "Subject/echo completeness: PASS"
-)
-
-
-# ================================================================
-# VERIFY DUPLICATE SUBJECT-ECHO PAIRS
-# ================================================================
-
-duplicate_pairs = (
-    combined_df
-    .duplicated(
-        subset=[
-            "subject_id",
-            "echo"
-        ]
-    )
-    .sum()
-)
-
-
-print(
-    "Duplicate subject/echo pairs:",
-    duplicate_pairs
-)
-
-
-if duplicate_pairs != 0:
-
-    raise ValueError(
-        "Duplicate subject/echo pairs detected."
-    )
-
-
-# ================================================================
-# VERIFY MISSING VALUES
-# ================================================================
-
-missing_values = (
-    combined_df
-    .isna()
-    .sum()
-    .sum()
-)
-
-
-print(
-    "Missing values:",
-    missing_values
-)
-
-
-if missing_values != 0:
-
-    raise ValueError(
-        "Missing values detected in final "
-        "feature matrix."
-    )
-
-
-# ================================================================
-# VERIFY FINITE FEATURE VALUES
-# ================================================================
-
-feature_matrix = combined_df[
-    feature_names
-].to_numpy(
-    dtype=np.float32
-)
-
-
-finite_features = np.all(
-    np.isfinite(
-        feature_matrix
-    )
-)
-
-
-print(
-    "All feature values finite:",
-    "PASS" if finite_features else "FAIL"
-)
-
-
-if not finite_features:
-
-    raise ValueError(
-        "Final feature matrix contains "
-        "NaN or infinite values."
-    )
-
-
-# ================================================================
-# FINAL SUMMARY
+# RELOAD COMBINED MATRIX
 # ================================================================
 
 print("\n" + "=" * 70)
-print("5-ECHO AAL FEATURE EXTRACTION SUMMARY")
+print("RELOADING FINAL FEATURE MATRIX")
 print("=" * 70)
 
-print(
-    "Subjects expected :",
-    EXPECTED_SUBJECTS
+final_df = pd.read_csv(
+    COMBINED_OUTPUT
 )
 
-print(
-    "Subjects found    :",
-    unique_subjects
+if final_df.shape != expected_shape:
+
+    raise RuntimeError(
+        "Reloaded feature matrix has "
+        f"unexpected shape: {final_df.shape}"
+    )
+
+
+if list(
+    final_df.columns
+) != expected_columns:
+
+    raise RuntimeError(
+        "Reloaded feature matrix has "
+        "incorrect columns."
+    )
+
+
+final_feature_matrix = (
+    final_df[
+        feature_names
+    ].to_numpy(
+        dtype=np.float64
+    )
 )
 
-print(
-    "Echoes per subject:",
-    EXPECTED_ECHOES
-)
+if not np.all(
+    np.isfinite(
+        final_feature_matrix
+    )
+):
 
-print(
-    "MRI files expected:",
-    EXPECTED_ECHO_FILES
-)
-
-print(
-    "MRI files processed:",
-    successful
-)
-
-print(
-    "Failed files      :",
-    failed
-)
-
-print(
-    "AAL ROI features  :",
-    EXPECTED_ROIS
-)
-
-print(
-    "Final matrix      :",
-    combined_df.shape
-)
-
-print(
-    "\nOutput directory:"
-)
-
-print(
-    OUTPUT_DIR
-)
-
-print(
-    "\nCombined feature matrix:"
-)
-
-print(
-    combined_path
-)
-
-print("=" * 70)
+    raise RuntimeError(
+        "Reloaded feature matrix contains "
+        "non-finite values."
+    )
 
 
 # ================================================================
 # FINAL STATUS
 # ================================================================
 
-if (
-    failed == 0
-    and successful == EXPECTED_ECHO_FILES
-    and combined_df.shape == expected_shape
-    and unique_subjects == EXPECTED_SUBJECTS
-    and duplicate_pairs == 0
-    and missing_values == 0
-    and finite_features
-):
+print("\n" + "=" * 70)
+print("AAL FEATURE EXTRACTION STATUS")
+print("=" * 70)
 
-    print(
-        "STATUS: SUCCESS"
-    )
+print("STATUS: SUCCESS")
 
-    print("=" * 70)
+print(
+    f"Subjects : {EXPECTED_SUBJECTS}"
+)
 
-    print(
-        "\nALL 15 SUBJECTS AND ALL 5 ECHOES "
-        "SUCCESSFULLY EXTRACTED."
-    )
+print(
+    "Echoes   : 1, 2, 3, 4, 5"
+)
 
-    print(
-        "\nFinal dataset:"
-    )
+print(
+    f"AAL ROIs : {EXPECTED_ROIS}"
+)
 
-    print(
-        f"{EXPECTED_SUBJECTS} subjects × "
-        f"{EXPECTED_ECHOES} echoes × "
-        f"{EXPECTED_ROIS} AAL ROIs"
-    )
+print(
+    f"Rows     : {EXPECTED_FILES}"
+)
 
-    print(
-        "\nFinal feature matrix:"
-    )
+print(
+    f"Columns  : {EXPECTED_ROIS + 2}"
+)
 
-    print(
-        f"{EXPECTED_ECHO_FILES} rows × "
-        f"{EXPECTED_ROIS + 2} columns"
-    )
+print(
+    "Duplicate subject/echo pairs: 0"
+)
 
-    print(
-        "\nReady for the next feature-processing/QC stage."
-    )
+print(
+    "Missing values: 0"
+)
 
-else:
+print(
+    "Finite feature values: PASS"
+)
 
-    print(
-        "STATUS: FAILED"
-    )
-
-    print("=" * 70)
-
-    raise RuntimeError(
-        "AAL 5-echo feature extraction "
-        "verification failed."
-    )
-
+print(
+    "\nAAL ROI extraction completed successfully."
+)
 
 print("=" * 70)
