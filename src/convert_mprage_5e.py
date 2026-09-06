@@ -1,1935 +1,3475 @@
+
+
+# # # src\convert_mprage_5e.py
+
+# # """
+# # ======================================================================
+# # COBRE MPRAGE 5-ECHO DICOM -> NIFTI CONVERSION
+# # ======================================================================
+
+# # Purpose
+# # -------
+# # Convert ONLY the MPRAGE series selected by:
+
+# #     src\check_mprage_sessions.py
+
+# # The selection manifest is:
+
+# #     processed_data\smri\mprage_selection\
+# #         mprage_selection_manifest.csv
+
+# # This script does NOT select sessions or MPRAGE series.
+
+# # Pipeline
+# # --------
+# #     Raw COBRE DICOM
+# #           |
+# #           v
+# #     check_mprage_sessions.py
+# #           |
+# #           v
+# #     mprage_selection_manifest.csv
+# #           |
+# #           v
+# #     THIS SCRIPT
+# #           |
+# #           v
+# #     5 separate NIfTI echoes
+# #           |
+# #           v
+# #     processed_data\smri\mprage_5e
+
+# # Important
+# # ---------
+# # - Generic: no hardcoded subject ID.
+# # - Generic: no hardcoded ZIP name.
+# # - Generic: no hardcoded session.
+# # - Generic: no hardcoded series number.
+# # - Uses the selection manifest.
+# # - Converts exactly ONE selected MPRAGE per subject.
+# # - Preserves all 5 echoes separately.
+# # - Does NOT average echoes.
+# # - Does NOT modify raw DICOM files.
+# # - Does NOT write processed files into temp_folder.
+# # - Existing valid NIfTI outputs are preserved.
+# # - Invalid/incomplete outputs are not silently accepted.
+# # - DICOM LPS -> NIfTI RAS affine is constructed explicitly.
+
+# # Expected data
+# # -------------
+# # - Echoes 1,2,3,4,5
+# # - Complete DICOM series
+# # - Consistent geometry
+# # - 256 x 256 matrix
+# # - 192 slices per echo
+# # - 1 mm in-plane spacing
+# # - Valid ImagePositionPatient
+# # - Valid ImageOrientationPatient
+# # - Consistent spatial geometry across echoes
+
+# # Usage
+# # -----
+# # Default:
+
+# #     python src\convert_mprage_5e.py
+
+# # Custom manifest:
+
+# #     python src\convert_mprage_5e.py --manifest "path\to\manifest.csv"
+
+# # Custom output:
+
+# #     python src\convert_mprage_5e.py --output "path\to\output"
+
+# # ======================================================================
+# # """
+
 # # import os
-# # import glob
-# # import collections
+# # import csv
+# # import argparse
+# # from collections import defaultdict
 
 # # import numpy as np
 # # import pydicom
 # # import nibabel as nib
 
 
-# # # ================================================================
-# # # COBRE A00028408
-# # # 5-ECHO MPRAGE DICOM -> NIFTI CONVERSION
-# # # ================================================================
+# # # ======================================================================
+# # # CONSTANTS
+# # # ======================================================================
 
-# # print("=" * 70)
-# # print("COBRE A00028408 - 5-ECHO MPRAGE DICOM -> NIFTI")
-# # print("=" * 70)
+# # EXPECTED_ECHO_NUMBERS = {1, 2, 3, 4, 5}
 
-
-# # # ----------------------------------------------------------------
-# # # Paths
-# # # ----------------------------------------------------------------
-
-# # DICOM_DIR = (
-# #     r"temp_folder\human\dicom\triotim\vcalhoun"
-# #     r"\cobre_07325\A00028408\Session_1\mprage_5e_0003"
-# # )
-
-# # OUTPUT_DIR = (
-# #     r"temp_folder\A00028408\mprage_5e"
-# # )
-
-# # os.makedirs(OUTPUT_DIR, exist_ok=True)
-
-
-# # # ----------------------------------------------------------------
-# # # Basic information
-# # # ----------------------------------------------------------------
-
-# # SUBJECT_ID = "A00028408"
-
-# # EXPECTED_ECHOES = {
-# #     "1": 1.64,
-# #     "2": 3.50,
-# #     "3": 5.36,
-# #     "4": 7.22,
-# #     "5": 9.08,
-# # }
-
+# # EXPECTED_ROWS = 256
+# # EXPECTED_COLUMNS = 256
 # # EXPECTED_SLICES_PER_ECHO = 192
-# # EXPECTED_TOTAL_FILES = 960
+
+# # EXPECTED_PIXEL_SPACING = 1.0
+
+# # SLICE_SPACING_TOLERANCE = 0.05
+# # GEOMETRY_TOLERANCE = 0.01
 
 
-# # # ================================================================
-# # # CHECK INPUT DIRECTORY
-# # # ================================================================
+# # # ======================================================================
+# # # COMMAND-LINE ARGUMENTS
+# # # ======================================================================
 
-# # print("\n" + "-" * 70)
-# # print("CHECKING INPUT")
-# # print("-" * 70)
+# # parser = argparse.ArgumentParser(
+# #     description=(
+# #         "Convert MPRAGE 5-echo DICOM series selected by "
+# #         "check_mprage_sessions.py into separate NIfTI volumes."
+# #     )
+# # )
 
-# # if not os.path.isdir(DICOM_DIR):
+# # parser.add_argument(
+# #     "--manifest",
+# #     type=str,
+# #     default=None,
+# #     help=(
+# #         "Path to mprage_selection_manifest.csv. "
+# #         "If omitted, the standard project location is used."
+# #     ),
+# # )
+
+# # parser.add_argument(
+# #     "--output",
+# #     type=str,
+# #     default=None,
+# #     help=(
+# #         "Output directory for converted NIfTI files. "
+# #         "If omitted, processed_data/smri/mprage_5e is used."
+# #     ),
+# # )
+
+# # args = parser.parse_args()
+
+
+# # # ======================================================================
+# # # PATHS
+# # # ======================================================================
+
+# # if args.manifest is not None:
+
+# #     MANIFEST_PATH = os.path.abspath(
+# #         args.manifest
+# #     )
+
+# # else:
+
+# #     MANIFEST_PATH = os.path.abspath(
+# #         os.path.join(
+# #             "processed_data",
+# #             "smri",
+# #             "mprage_selection",
+# #             "mprage_selection_manifest.csv",
+# #         )
+# #     )
+
+
+# # if args.output is not None:
+
+# #     OUTPUT_ROOT = os.path.abspath(
+# #         args.output
+# #     )
+
+# # else:
+
+# #     OUTPUT_ROOT = os.path.abspath(
+# #         os.path.join(
+# #             "processed_data",
+# #             "smri",
+# #             "mprage_5e",
+# #         )
+# #     )
+
+
+# # # ======================================================================
+# # # HEADER
+# # # ======================================================================
+
+# # print("=" * 80)
+# # print("COBRE MPRAGE 5-ECHO DICOM -> NIFTI CONVERSION")
+# # print("=" * 80)
+
+# # print("\nSelection manifest:")
+# # print(MANIFEST_PATH)
+
+# # print("\nNIfTI output directory:")
+# # print(OUTPUT_ROOT)
+
+
+# # # ======================================================================
+# # # CHECK MANIFEST
+# # # ======================================================================
+
+# # if not os.path.isfile(MANIFEST_PATH):
+
 # #     raise FileNotFoundError(
-# #         f"DICOM directory not found:\n{DICOM_DIR}"
-# #     )
-
-# # print("DICOM directory found:")
-# # print(DICOM_DIR)
-
-
-# # # ================================================================
-# # # FIND DICOM FILES
-# # # ================================================================
-
-# # dicom_files = sorted(
-# #     glob.glob(
-# #         os.path.join(DICOM_DIR, "*.dcm")
-# #     )
-# # )
-
-# # print("\nDICOM files found:", len(dicom_files))
-
-# # if len(dicom_files) != EXPECTED_TOTAL_FILES:
-# #     raise RuntimeError(
-# #         f"Expected {EXPECTED_TOTAL_FILES} DICOM files, "
-# #         f"but found {len(dicom_files)}."
+# #         "\nSelection manifest not found:\n"
+# #         f"{MANIFEST_PATH}\n\n"
+# #         "Run check_mprage_sessions.py first."
 # #     )
 
 
-# # # ================================================================
-# # # READ DICOM FILES
-# # # ================================================================
+# # # ======================================================================
+# # # LOAD SELECTION MANIFEST
+# # # ======================================================================
 
-# # print("\nReading DICOM files...")
-
-# # datasets = []
-
-# # for index, path in enumerate(dicom_files, start=1):
-
-# #     try:
-# #         ds = pydicom.dcmread(
-# #             path,
-# #             stop_before_pixels=False
-# #         )
-
-# #         datasets.append(ds)
-
-# #     except Exception as e:
-
-# #         raise RuntimeError(
-# #             f"Could not read DICOM file:\n{path}\n"
-# #             f"Error: {e}"
-# #         )
-
-# #     if index % 100 == 0:
-# #         print(
-# #             f"  Read {index}/{len(dicom_files)} files..."
-# #         )
-
-# # print("All DICOM files loaded successfully.")
+# # print("\n" + "=" * 80)
+# # print("LOADING MPRAGE SELECTION MANIFEST")
+# # print("=" * 80)
 
 
-# # # ================================================================
-# # # VERIFY BASIC DICOM INFORMATION
-# # # ================================================================
+# # selected_rows = []
 
-# # print("\n" + "-" * 70)
-# # print("DICOM SERIES VERIFICATION")
-# # print("-" * 70)
+# # with open(
+# #     MANIFEST_PATH,
+# #     "r",
+# #     newline="",
+# #     encoding="utf-8",
+# # ) as csv_file:
 
-# # first = datasets[0]
+# #     reader = csv.DictReader(csv_file)
 
-# # series_uids = {
-# #     str(getattr(ds, "SeriesInstanceUID", ""))
-# #     for ds in datasets
-# # }
-
-# # study_uids = {
-# #     str(getattr(ds, "StudyInstanceUID", ""))
-# #     for ds in datasets
-# # }
-
-# # print(
-# #     "Unique SeriesInstanceUID:",
-# #     len(series_uids)
-# # )
-
-# # print(
-# #     "Unique StudyInstanceUID :",
-# #     len(study_uids)
-# # )
-
-# # if len(series_uids) != 1:
-# #     raise RuntimeError(
-# #         "Multiple SeriesInstanceUID values detected."
-# #     )
-
-# # if len(study_uids) != 1:
-# #     raise RuntimeError(
-# #         "Multiple StudyInstanceUID values detected."
-# #     )
-
-
-# # # ================================================================
-# # # PRINT MPRAGE METADATA
-# # # ================================================================
-
-# # print("\n" + "-" * 70)
-# # print("MPRAGE METADATA")
-# # print("-" * 70)
-
-# # metadata_fields = [
-# #     "Modality",
-# #     "Manufacturer",
-# #     "ManufacturerModelName",
-# #     "SeriesDescription",
-# #     "SeriesNumber",
-# #     "SequenceName",
-# #     "ScanningSequence",
-# #     "SequenceVariant",
-# #     "ScanOptions",
-# #     "MRAcquisitionType",
-# #     "RepetitionTime",
-# #     "InversionTime",
-# #     "FlipAngle",
-# #     "Rows",
-# #     "Columns",
-# #     "SliceThickness",
-# #     "PixelSpacing",
-# # ]
-
-# # for field in metadata_fields:
-
-# #     print(
-# #         f"{field:<24}:",
-# #         getattr(first, field, "N/A")
-# #     )
-
-
-# # # ================================================================
-# # # VERIFY EXPECTED IMAGE SIZE
-# # # ================================================================
-
-# # print("\n" + "-" * 70)
-# # print("IMAGE SIZE VERIFICATION")
-# # print("-" * 70)
-
-# # rows_values = {
-# #     int(getattr(ds, "Rows"))
-# #     for ds in datasets
-# # }
-
-# # columns_values = {
-# #     int(getattr(ds, "Columns"))
-# #     for ds in datasets
-# # }
-
-# # print("Rows values   :", rows_values)
-# # print("Columns values:", columns_values)
-
-# # if rows_values != {256}:
-# #     raise RuntimeError(
-# #         f"Unexpected Rows values: {rows_values}"
-# #     )
-
-# # if columns_values != {256}:
-# #     raise RuntimeError(
-# #         f"Unexpected Columns values: {columns_values}"
-# #     )
-
-# # print("Image matrix: 256 x 256")
-
-
-# # # ================================================================
-# # # GROUP DICOM FILES BY ECHO
-# # # ================================================================
-
-# # print("\n" + "-" * 70)
-# # print("GROUPING DICOM FILES BY ECHO")
-# # print("-" * 70)
-
-# # echo_groups = collections.defaultdict(list)
-
-# # for ds in datasets:
-
-# #     echo_number = getattr(
-# #         ds,
-# #         "EchoNumbers",
-# #         None
-# #     )
-
-# #     if echo_number is None:
-# #         raise RuntimeError(
-# #             "A DICOM file does not contain EchoNumbers."
-# #         )
-
-# #     echo_number = str(echo_number)
-
-# #     echo_groups[echo_number].append(ds)
-
-
-# # print(
-# #     "Echo groups:",
-# #     {
-# #         key: len(value)
-# #         for key, value in sorted(
-# #             echo_groups.items(),
-# #             key=lambda x: int(x[0])
-# #         )
+# #     required_columns = {
+# #         "subject",
+# #         "session",
+# #         "series",
+# #         "series_path",
+# #         "selection_status",
 # #     }
-# # )
 
-
-# # # ================================================================
-# # # VERIFY EXACTLY FIVE ECHOES
-# # # ================================================================
-
-# # expected_echo_numbers = set(
-# #     EXPECTED_ECHOES.keys()
-# # )
-
-# # actual_echo_numbers = set(
-# #     echo_groups.keys()
-# # )
-
-# # if actual_echo_numbers != expected_echo_numbers:
-
-# #     raise RuntimeError(
-# #         "Unexpected echo numbers.\n"
-# #         f"Expected: {sorted(expected_echo_numbers)}\n"
-# #         f"Found   : {sorted(actual_echo_numbers)}"
+# #     missing_columns = (
+# #         required_columns
+# #         - set(reader.fieldnames or [])
 # #     )
 
-
-# # for echo_number in sorted(
-# #     echo_groups.keys(),
-# #     key=lambda x: int(x)
-# # ):
-
-# #     count = len(
-# #         echo_groups[echo_number]
-# #     )
-
-# #     if count != EXPECTED_SLICES_PER_ECHO:
+# #     if missing_columns:
 
 # #         raise RuntimeError(
-# #             f"Echo {echo_number} contains "
-# #             f"{count} images instead of "
-# #             f"{EXPECTED_SLICES_PER_ECHO}."
-# #         )
-
-
-# # print("\nVerified:")
-# # print("  Number of echoes       : 5")
-# # print("  Slices per echo        : 192")
-# # print("  Total DICOM images     : 960")
-
-
-# # # ================================================================
-# # # VERIFY ECHO TIMES
-# # # ================================================================
-
-# # print("\n" + "-" * 70)
-# # print("ECHO TIME VERIFICATION")
-# # print("-" * 70)
-
-# # for echo_number in sorted(
-# #     echo_groups.keys(),
-# #     key=lambda x: int(x)
-# # ):
-
-# #     group = echo_groups[echo_number]
-
-# #     echo_times = sorted(
-# #         {
-# #             round(
-# #                 float(
-# #                     getattr(
-# #                         ds,
-# #                         "EchoTime"
-# #                     )
-# #                 ),
-# #                 5
-# #             )
-# #             for ds in group
-# #         }
-# #     )
-
-# #     expected_te = EXPECTED_ECHOES[
-# #         echo_number
-# #     ]
-
-# #     print(
-# #         f"Echo {echo_number}: "
-# #         f"TE={echo_times} ms "
-# #         f"(expected {expected_te} ms)"
-# #     )
-
-# #     if len(echo_times) != 1:
-
-# #         raise RuntimeError(
-# #             f"Echo {echo_number} contains "
-# #             "multiple EchoTime values."
-# #         )
-
-# #     if abs(
-# #         echo_times[0] - expected_te
-# #     ) > 0.01:
-
-# #         raise RuntimeError(
-# #             f"Unexpected EchoTime for "
-# #             f"echo {echo_number}."
-# #         )
-
-
-# # print("Echo times verified successfully.")
-
-
-# # # ================================================================
-# # # IMAGE ORIENTATION
-# # # ================================================================
-
-# # print("\n" + "-" * 70)
-# # print("IMAGE ORIENTATION")
-# # print("-" * 70)
-
-# # orientation = np.asarray(
-# #     first.ImageOrientationPatient,
-# #     dtype=np.float64
-# # )
-
-# # if orientation.size != 6:
-# #     raise RuntimeError(
-# #         "ImageOrientationPatient must contain 6 values."
-# #     )
-
-# # row_direction = orientation[:3]
-# # column_direction = orientation[3:]
-
-# # print(
-# #     "DICOM row direction    :",
-# #     row_direction
-# # )
-
-# # print(
-# #     "DICOM column direction :",
-# #     column_direction
-# # )
-
-
-# # # ----------------------------------------------------------------
-# # # Normalize direction vectors
-# # # ----------------------------------------------------------------
-
-# # row_direction = (
-# #     row_direction /
-# #     np.linalg.norm(row_direction)
-# # )
-
-# # column_direction = (
-# #     column_direction /
-# #     np.linalg.norm(column_direction)
-# # )
-
-
-# # # ----------------------------------------------------------------
-# # # Calculate slice direction
-# # # ----------------------------------------------------------------
-
-# # slice_direction = np.cross(
-# #     row_direction,
-# #     column_direction
-# # )
-
-# # slice_direction = (
-# #     slice_direction /
-# #     np.linalg.norm(slice_direction)
-# # )
-
-# # print(
-# #     "Slice direction        :",
-# #     slice_direction
-# # )
-
-
-# # # ================================================================
-# # # CHECK PIXEL SPACING
-# # # ================================================================
-
-# # pixel_spacing = np.asarray(
-# #     first.PixelSpacing,
-# #     dtype=np.float64
-# # )
-
-# # if pixel_spacing.size != 2:
-# #     raise RuntimeError(
-# #         "PixelSpacing must contain 2 values."
-# #     )
-
-# # row_spacing = float(
-# #     pixel_spacing[0]
-# # )
-
-# # column_spacing = float(
-# #     pixel_spacing[1]
-# # )
-
-# # print("\nPixel spacing:")
-# # print("  Row spacing    :", row_spacing, "mm")
-# # print("  Column spacing :", column_spacing, "mm")
-
-
-# # # ================================================================
-# # # PROCESS EACH ECHO
-# # # ================================================================
-
-# # print("\n" + "=" * 70)
-# # print("CONVERTING FIVE ECHO VOLUMES")
-# # print("=" * 70)
-
-
-# # converted_files = []
-
-
-# # for echo_number in sorted(
-# #     echo_groups.keys(),
-# #     key=lambda x: int(x)
-# # ):
-
-# #     print("\n" + "-" * 70)
-# #     print(
-# #         f"PROCESSING ECHO {echo_number}"
-# #     )
-# #     print("-" * 70)
-
-# #     group = echo_groups[
-# #         echo_number
-# #     ]
-
-# #     echo_time = float(
-# #         group[0].EchoTime
-# #     )
-
-# #     print(
-# #         "Echo number:",
-# #         echo_number
-# #     )
-
-# #     print(
-# #         "Echo time  :",
-# #         echo_time,
-# #         "ms"
-# #     )
-
-# #     print(
-# #         "DICOM slices:",
-# #         len(group)
-# #     )
-
-
-# #     # ============================================================
-# #     # SORT SLICES SPATIALLY
-# #     # ============================================================
-
-# #     print("\nSorting slices spatially...")
-
-# #     def slice_coordinate(ds):
-
-# #         position = np.asarray(
-# #             ds.ImagePositionPatient,
-# #             dtype=np.float64
-# #         )
-
-# #         return float(
-# #             np.dot(
-# #                 position,
-# #                 slice_direction
+# #             "\nManifest is missing required columns:\n"
+# #             + ", ".join(
+# #                 sorted(missing_columns)
 # #             )
 # #         )
 
+# #     for row in reader:
 
-# #     group = sorted(
-# #         group,
-# #         key=slice_coordinate
-# #     )
-
-
-# #     # ============================================================
-# #     # VERIFY UNIQUE SPATIAL POSITIONS
-# #     # ============================================================
-
-# #     spatial_positions = []
-
-# #     for ds in group:
-
-# #         position = tuple(
-# #             round(
-# #                 float(value),
-# #                 5
-# #             )
-# #             for value
-# #             in ds.ImagePositionPatient
-# #         )
-
-# #         spatial_positions.append(
-# #             position
-# #         )
-
-
-# #     unique_positions = set(
-# #         spatial_positions
-# #     )
-
-# #     print(
-# #         "Unique spatial positions:",
-# #         len(unique_positions)
-# #     )
-
-# #     if len(unique_positions) != 192:
-
-# #         raise RuntimeError(
-# #             f"Echo {echo_number} does not contain "
-# #             "192 unique spatial positions."
-# #         )
-
-
-# #     # ============================================================
-# #     # CALCULATE SLICE SPACING
-# #     # ============================================================
-
-# #     positions = np.asarray(
-# #         [
-# #             ds.ImagePositionPatient
-# #             for ds in group
-# #         ],
-# #         dtype=np.float64
-# #     )
-
-
-# #     differences = np.diff(
-# #         positions,
-# #         axis=0
-# #     )
-
-
-# #     distances = np.linalg.norm(
-# #         differences,
-# #         axis=1
-# #     )
-
-
-# #     if len(distances) == 0:
-
-# #         raise RuntimeError(
-# #             "Unable to calculate slice spacing."
-# #         )
-
-
-# #     slice_spacing = float(
-# #         np.median(distances)
-# #     )
-
-
-# #     print(
-# #         "Calculated slice spacing:",
-# #         slice_spacing,
-# #         "mm"
-# #     )
-
-
-# #     # ----------------------------------------------------------------
-# #     # Check slice spacing consistency
-# #     # ----------------------------------------------------------------
-
-# #     spacing_deviation = float(
-# #         np.max(
-# #             np.abs(
-# #                 distances -
-# #                 slice_spacing
-# #             )
-# #         )
-# #     )
-
-
-# #     print(
-# #         "Maximum slice spacing deviation:",
-# #         spacing_deviation,
-# #         "mm"
-# #     )
-
-
-# #     if spacing_deviation > 0.05:
-
-# #         raise RuntimeError(
-# #             "Slice spacing is not sufficiently consistent."
-# #         )
-
-
-# #     # ============================================================
-# #     # LOAD PIXEL DATA
-# #     # ============================================================
-
-# #     print("\nLoading pixel data...")
-
-# #     slices = []
-
-# #     for index, ds in enumerate(
-# #         group,
-# #         start=1
-# #     ):
-
-# #         pixel_array = ds.pixel_array
-
-# #         if pixel_array.shape != (
-# #             256,
-# #             256
+# #         if (
+# #             row.get("selection_status", "")
+# #             .strip()
+# #             .upper()
+# #             == "SELECTED"
 # #         ):
 
-# #             raise RuntimeError(
-# #                 f"Unexpected slice shape "
-# #                 f"for echo {echo_number}: "
-# #                 f"{pixel_array.shape}"
-# #             )
+# #             selected_rows.append(row)
 
 
-# #         # --------------------------------------------------------
-# #         # Apply rescale slope/intercept if present
-# #         # --------------------------------------------------------
-
-# #         slope = float(
-# #             getattr(
-# #                 ds,
-# #                 "RescaleSlope",
-# #                 1.0
-# #             )
-# #         )
-
-# #         intercept = float(
-# #             getattr(
-# #                 ds,
-# #                 "RescaleIntercept",
-# #                 0.0
-# #             )
-# #         )
-
-
-# #         pixel_array = (
-# #             pixel_array.astype(
-# #                 np.float32
-# #             )
-# #             * slope
-# #             + intercept
-# #         )
-
-
-# #         slices.append(
-# #             pixel_array
-# #         )
-
-
-# #     # ============================================================
-# #     # CREATE 3D VOLUME
-# #     # ============================================================
-
-# #     volume = np.stack(
-# #         slices,
-# #         axis=2
-# #     )
-
-
-# #     print(
-# #         "Volume shape:",
-# #         volume.shape
-# #     )
-
-
-# #     if volume.shape != (
-# #         256,
-# #         256,
-# #         192
-# #     ):
-
-# #         raise RuntimeError(
-# #             f"Unexpected volume shape: "
-# #             f"{volume.shape}"
-# #         )
-
-
-# #     # ============================================================
-# #     # INTENSITY STATISTICS
-# #     # ============================================================
-
-# #     print("\nVolume intensity statistics:")
-
-# #     print(
-# #         "Minimum:",
-# #         float(np.min(volume))
-# #     )
-
-# #     print(
-# #         "Maximum:",
-# #         float(np.max(volume))
-# #     )
-
-# #     print(
-# #         "Mean   :",
-# #         float(np.mean(volume))
-# #     )
-
-# #     print(
-# #         "Std    :",
-# #         float(np.std(volume))
-# #     )
-
-# #     nonzero = volume[
-# #         volume != 0
-# #     ]
-
-# #     if len(nonzero) > 0:
-
-# #         print(
-# #             "Non-zero voxels:",
-# #             len(nonzero)
-# #         )
-
-# #         print(
-# #             "Non-zero mean:",
-# #             float(np.mean(nonzero))
-# #         )
-
-# #         print(
-# #             "Non-zero std :",
-# #             float(np.std(nonzero))
-# #         )
-
-
-# #     # ============================================================
-# #     # CONSTRUCT DICOM LPS AFFINE
-# #     # ============================================================
-
-# #     first_position = np.asarray(
-# #         group[0].ImagePositionPatient,
-# #         dtype=np.float64
-# #     )
-
-
-# #     # DICOM pixel array:
-# #     #
-# #     # axis 0 = rows
-# #     # axis 1 = columns
-# #     # axis 2 = slices
-# #     #
-# #     # DICOM:
-# #     # ImageOrientationPatient first vector
-# #     #     = direction of increasing columns
-# #     #
-# #     # ImageOrientationPatient second vector
-# #     #     = direction of increasing rows
-# #     #
-# #     # Therefore:
-# #     #
-# #     # NIfTI axis 0 -> DICOM rows
-# #     # NIfTI axis 1 -> DICOM columns
-# #     # NIfTI axis 2 -> slices
-
-# #     lps_affine = np.eye(4)
-
-# #     lps_affine[:3, 0] = (
-# #         column_direction *
-# #         row_spacing
-# #     )
-
-# #     lps_affine[:3, 1] = (
-# #         row_direction *
-# #         column_spacing
-# #     )
-
-# #     lps_affine[:3, 2] = (
-# #         slice_direction *
-# #         slice_spacing
-# #     )
-
-# #     lps_affine[:3, 3] = (
-# #         first_position
-# #     )
-
-
-# #     # ============================================================
-# #     # CONVERT DICOM LPS -> NIFTI RAS
-# #     # ============================================================
-
-# #     lps_to_ras = np.diag(
-# #         [
-# #             -1.0,
-# #             -1.0,
-# #              1.0,
-# #              1.0
-# #         ]
-# #     )
-
-
-# #     ras_affine = (
-# #         lps_to_ras @
-# #         lps_affine
-# #     )
-
-
-# #     print("\nNIfTI RAS affine:")
-# #     print(ras_affine)
-
-
-# #     # ============================================================
-# #     # CREATE NIFTI IMAGE
-# #     # ============================================================
-
-# #     nii = nib.Nifti1Image(
-# #         volume,
-# #         ras_affine
-# #     )
-
-
-# #     # ----------------------------------------------------------------
-# #     # Set NIfTI header
-# #     # ----------------------------------------------------------------
-
-# #     nii.header.set_xyzt_units(
-# #         "mm"
-# #     )
-
-# #     nii.header["descrip"] = (
-# #         f"COBRE {SUBJECT_ID} "
-# #         f"5-echo MPRAGE "
-# #         f"Echo {echo_number} "
-# #         f"TE={echo_time}ms"
-# #     )
-
-
-# #     # ============================================================
-# #     # SAVE NIFTI
-# #     # ============================================================
-
-# #     output_path = os.path.join(
-# #         OUTPUT_DIR,
-# #         f"{SUBJECT_ID}_echo{echo_number}.nii.gz"
-# #     )
-
-
-# #     print("\nSaving NIfTI:")
-# #     print(output_path)
-
-
-# #     nib.save(
-# #         nii,
-# #         output_path
-# #     )
-
-
-# #     # ============================================================
-# #     # RELOAD AND VERIFY
-# #     # ============================================================
-
-# #     print("\nVerifying saved NIfTI...")
-
-# #     check = nib.load(
-# #         output_path
-# #     )
-
-
-# #     print(
-# #         "NIfTI shape:",
-# #         check.shape
-# #     )
-
-# #     print(
-# #         "Voxel size:",
-# #         check.header.get_zooms()[:3]
-# #     )
-
-# #     print(
-# #         "NIfTI data type:",
-# #         check.get_data_dtype()
-# #     )
-
-
-# #     check_data = check.get_fdata(
-# #         dtype=np.float32
-# #     )
-
-
-# #     print(
-# #         "Minimum intensity:",
-# #         float(check_data.min())
-# #     )
-
-# #     print(
-# #         "Maximum intensity:",
-# #         float(check_data.max())
-# #     )
-
-# #     print(
-# #         "Mean intensity:",
-# #         float(check_data.mean())
-# #     )
-
-
-# #     # ============================================================
-# #     # VERIFY GEOMETRY
-# #     # ============================================================
-
-# #     if check.shape != (
-# #         256,
-# #         256,
-# #         192
-# #     ):
-
-# #         raise RuntimeError(
-# #             f"Saved NIfTI has incorrect shape: "
-# #             f"{check.shape}"
-# #         )
-
-
-# #     voxel_size = check.header.get_zooms()[:3]
-
-
-# #     if not np.allclose(
-# #         voxel_size,
-# #         (
-# #             row_spacing,
-# #             column_spacing,
-# #             slice_spacing
-# #         ),
-# #         atol=0.01
-# #     ):
-
-# #         raise RuntimeError(
-# #             "Saved NIfTI voxel size does not match "
-# #             "DICOM geometry."
-# #         )
-
-
-# #     if not np.all(
-# #         np.isfinite(
-# #             check_data
-# #         )
-# #     ):
-
-# #         raise RuntimeError(
-# #             "NIfTI contains NaN or infinite values."
-# #         )
-
-
-# #     # ============================================================
-# #     # VERIFY VOXEL COUNT
-# #     # ============================================================
-
-# #     expected_voxels = (
-# #         256 *
-# #         256 *
-# #         192
-# #     )
-
-# #     actual_voxels = int(
-# #         np.prod(
-# #             check.shape
-# #         )
-# #     )
-
-
-# #     print(
-# #         "Expected voxel count:",
-# #         expected_voxels
-# #     )
-
-# #     print(
-# #         "Actual voxel count  :",
-# #         actual_voxels
-# #     )
-
-
-# #     if actual_voxels != expected_voxels:
-
-# #         raise RuntimeError(
-# #             "Voxel count verification failed."
-# #         )
-
-
-# #     print(
-# #         "\nEcho",
-# #         echo_number,
-# #         "conversion verification: PASSED"
-# #     )
-
-
-# #     converted_files.append(
-# #         output_path
-# #     )
-
-
-# # # ================================================================
-# # # FINAL VERIFICATION
-# # # ================================================================
-
-# # print("\n" + "=" * 70)
-# # print("FINAL MPRAGE CONVERSION VERIFICATION")
-# # print("=" * 70)
-
-
-# # print(
-# #     "Expected echo volumes:",
-# #     len(EXPECTED_ECHOES)
-# # )
-
-# # print(
-# #     "Converted echo volumes:",
-# #     len(converted_files)
-# # )
-
-
-# # if len(converted_files) != 5:
+# # if not selected_rows:
 
 # #     raise RuntimeError(
-# #         "Not all five echo volumes were converted."
+# #         "\nNo SELECTED MPRAGE acquisitions were found "
+# #         "in the manifest."
 # #     )
 
 
-# # # ----------------------------------------------------------------
-# # # Verify every output file
-# # # ----------------------------------------------------------------
+# # # ======================================================================
+# # # ENSURE ONE SELECTION PER SUBJECT
+# # # ======================================================================
 
-# # for path in converted_files:
+# # selected_by_subject = {}
 
-# #     if not os.path.exists(path):
+# # for row in selected_rows:
+
+# #     subject = row["subject"].strip()
+
+# #     if subject in selected_by_subject:
 
 # #         raise RuntimeError(
-# #             f"Expected output file does not exist:\n"
-# #             f"{path}"
+# #             "\nMore than one SELECTED MPRAGE was found "
+# #             f"for subject {subject}.\n\n"
+# #             "The selection manifest must contain exactly "
+# #             "one selected acquisition per subject."
 # #         )
 
-# #     img = nib.load(path)
+# #     selected_by_subject[subject] = row
+
+
+# # selected_rows = sorted(
+# #     selected_rows,
+# #     key=lambda row: row["subject"].strip(),
+# # )
+
+
+# # print(
+# #     "\nSelected subjects:",
+# #     len(selected_rows),
+# # )
+
+
+# # for row in selected_rows:
 
 # #     print(
-# #         "\n",
-# #         os.path.basename(path)
+# #         f"  {row['subject']} | "
+# #         f"{row['session']} | "
+# #         f"{row['series']}"
+# #     )
+
+
+# # # ======================================================================
+# # # CREATE OUTPUT DIRECTORY
+# # # ======================================================================
+
+# # os.makedirs(
+# #     OUTPUT_ROOT,
+# #     exist_ok=True,
+# # )
+
+
+# # # ======================================================================
+# # # HELPER FUNCTIONS
+# # # ======================================================================
+
+# # def get_dicom_files(series_path):
+# #     """
+# #     Return all files directly inside a DICOM series directory.
+
+# #     DICOM files are not required to have a .dcm extension.
+# #     """
+
+# #     if not os.path.isdir(series_path):
+
+# #         return []
+
+# #     files = []
+
+# #     for name in os.listdir(series_path):
+
+# #         path = os.path.join(
+# #             series_path,
+# #             name,
+# #         )
+
+# #         if os.path.isfile(path):
+
+# #             files.append(path)
+
+# #     return sorted(files)
+
+
+# # def normalize_vector(vector):
+# #     """
+# #     Normalize a 3-D vector.
+# #     """
+
+# #     vector = np.asarray(
+# #         vector,
+# #         dtype=np.float64,
+# #     )
+
+# #     norm = np.linalg.norm(vector)
+
+# #     if norm == 0:
+
+# #         raise RuntimeError(
+# #             "Encountered zero-length direction vector."
+# #         )
+
+# #     return vector / norm
+
+
+# # def spatial_coordinate(
+# #     ds,
+# #     slice_direction,
+# # ):
+# #     """
+# #     Calculate scalar slice position along slice direction.
+# #     """
+
+# #     position = np.asarray(
+# #         ds.ImagePositionPatient,
+# #         dtype=np.float64,
+# #     )
+
+# #     return float(
+# #         np.dot(
+# #             position,
+# #             slice_direction,
+# #         )
+# #     )
+
+
+# # def read_dicom(path):
+# #     """
+# #     Read a DICOM including pixel data.
+# #     """
+
+# #     return pydicom.dcmread(
+# #         path,
+# #         stop_before_pixels=False,
+# #     )
+
+
+# # def verify_existing_nifti(
+# #     path,
+# #     expected_shape,
+# # ):
+# #     """
+# #     Verify an existing NIfTI before allowing it to be skipped.
+# #     """
+
+# #     try:
+
+# #         img = nib.load(path)
+
+# #         data = img.get_fdata(
+# #             dtype=np.float32
+# #         )
+
+# #         if img.shape != expected_shape:
+
+# #             return False
+
+# #         if not np.all(
+# #             np.isfinite(data)
+# #         ):
+
+# #             return False
+
+# #         if not np.all(
+# #             np.isfinite(img.affine)
+# #         ):
+
+# #             return False
+
+# #         voxel_size = img.header.get_zooms()[:3]
+
+# #         if not np.all(
+# #             np.isfinite(voxel_size)
+# #         ):
+
+# #             return False
+
+# #         return True
+
+# #     except Exception:
+
+# #         return False
+
+
+# # # ======================================================================
+# # # PROCESSING COUNTERS
+# # # ======================================================================
+
+# # successful_subjects = []
+# # skipped_subjects = []
+# # failed_subjects = []
+
+# # total_echo_volumes = 0
+
+
+# # # ======================================================================
+# # # PROCESS SELECTED SUBJECTS
+# # # ======================================================================
+
+# # print("\n" + "=" * 80)
+# # print("STARTING CONVERSION")
+# # print("=" * 80)
+
+
+# # for row in selected_rows:
+
+# #     subject = row["subject"].strip()
+# #     session = row["session"].strip()
+# #     series = row["series"].strip()
+
+# #     series_path = os.path.abspath(
+# #         row["series_path"].strip()
+# #     )
+
+# #     print("\n" + "=" * 80)
+# #     print(f"SUBJECT : {subject}")
+# #     print(f"SESSION : {session}")
+# #     print(f"SERIES  : {series}")
+# #     print("=" * 80)
+
+# #     print("\nSelected DICOM directory:")
+# #     print(series_path)
+
+# #     # ------------------------------------------------------------------
+# #     # Verify selected DICOM directory
+# #     # ------------------------------------------------------------------
+
+# #     if not os.path.isdir(series_path):
+
+# #         print(
+# #             "\nERROR: Selected DICOM directory does not exist."
+# #         )
+
+# #         failed_subjects.append(subject)
+
+# #         continue
+
+# #     dicom_files = get_dicom_files(
+# #         series_path
 # #     )
 
 # #     print(
-# #         "  Shape      :",
-# #         img.shape
+# #         "\nDICOM files found:",
+# #         len(dicom_files),
+# #     )
+
+# #     if not dicom_files:
+
+# #         print(
+# #             "ERROR: No DICOM files found."
+# #         )
+
+# #         failed_subjects.append(subject)
+
+# #         continue
+
+# #     # ==================================================================
+# #     # CHECK EXISTING OUTPUTS
+# #     # ==================================================================
+
+# #     expected_output_paths = [
+# #         os.path.join(
+# #             OUTPUT_ROOT,
+# #             f"{subject}_echo{echo}.nii.gz",
+# #         )
+# #         for echo in range(1, 6)
+# #     ]
+
+# #     all_existing = all(
+# #         os.path.exists(path)
+# #         for path in expected_output_paths
+# #     )
+
+# #     if all_existing:
+
+# #         print(
+# #             "\nAll five NIfTI outputs already exist."
+# #         )
+
+# #         existing_valid = all(
+# #             verify_existing_nifti(
+# #                 path,
+# #                 (
+# #                     EXPECTED_ROWS,
+# #                     EXPECTED_COLUMNS,
+# #                     EXPECTED_SLICES_PER_ECHO,
+# #                 ),
+# #             )
+# #             for path in expected_output_paths
+# #         )
+
+# #         if existing_valid:
+
+# #             print(
+# #                 "Existing outputs verified: PASS"
+# #             )
+
+# #             print(
+# #                 "STATUS: SKIPPED"
+# #             )
+
+# #             skipped_subjects.append(
+# #                 subject
+# #             )
+
+# #             total_echo_volumes += 5
+
+# #             continue
+
+# #         print(
+# #             "Existing outputs are invalid/incomplete."
+# #         )
+
+# #         print(
+# #             "They will be regenerated."
+# #         )
+
+# #     # ==================================================================
+# #     # READ DICOM FILES
+# #     # ==================================================================
+
+# #     print(
+# #         "\nReading DICOM files..."
+# #     )
+
+# #     datasets = []
+
+# #     read_failed = False
+
+# #     for index, path in enumerate(
+# #         dicom_files,
+# #         start=1,
+# #     ):
+
+# #         try:
+
+# #             ds = read_dicom(path)
+
+# #             datasets.append(ds)
+
+# #         except Exception as e:
+
+# #             print(
+# #                 "\nERROR reading DICOM:"
+# #             )
+
+# #             print(path)
+
+# #             print(
+# #                 "Reason:",
+# #                 e,
+# #             )
+
+# #             read_failed = True
+
+# #             break
+
+# #         if index % 100 == 0:
+
+# #             print(
+# #                 f"  Read {index}/{len(dicom_files)} files..."
+# #             )
+
+# #     if read_failed:
+
+# #         failed_subjects.append(subject)
+
+# #         continue
+
+# #     if not datasets:
+
+# #         print(
+# #             "ERROR: No DICOM datasets loaded."
+# #         )
+
+# #         failed_subjects.append(subject)
+
+# #         continue
+
+# #     print(
+# #         "All DICOM files loaded successfully."
+# #     )
+
+# #     # ==================================================================
+# #     # BASIC SERIES VALIDATION
+# #     # ==================================================================
+
+# #     print(
+# #         "\n" + "-" * 70
 # #     )
 
 # #     print(
-# #         "  Voxel size :",
-# #         img.header.get_zooms()[:3]
+# #         "DICOM SERIES VERIFICATION"
 # #     )
 
+# #     print(
+# #         "-" * 70
+# #     )
 
-# # # ================================================================
+# #     series_uids = {
+# #         str(
+# #             getattr(
+# #                 ds,
+# #                 "SeriesInstanceUID",
+# #                 "",
+# #             )
+# #         )
+# #         for ds in datasets
+# #     }
+
+# #     study_uids = {
+# #         str(
+# #             getattr(
+# #                 ds,
+# #                 "StudyInstanceUID",
+# #                 "",
+# #             )
+# #         )
+# #         for ds in datasets
+# #     }
+
+# #     if len(series_uids) != 1:
+
+# #         print(
+# #             "ERROR: Multiple SeriesInstanceUID values."
+# #         )
+
+# #         failed_subjects.append(subject)
+
+# #         continue
+
+# #     if len(study_uids) != 1:
+
+# #         print(
+# #             "ERROR: Multiple StudyInstanceUID values."
+# #         )
+
+# #         failed_subjects.append(subject)
+
+# #         continue
+
+# #     print(
+# #         "Unique SeriesInstanceUID: 1"
+# #     )
+
+# #     print(
+# #         "Unique StudyInstanceUID : 1"
+# #     )
+
+# #     # ==================================================================
+# #     # MATRIX VALIDATION
+# #     # ==================================================================
+
+# #     rows_values = {
+# #         int(
+# #             getattr(
+# #                 ds,
+# #                 "Rows",
+# #             )
+# #         )
+# #         for ds in datasets
+# #     }
+
+# #     columns_values = {
+# #         int(
+# #             getattr(
+# #                 ds,
+# #                 "Columns",
+# #             )
+# #         )
+# #         for ds in datasets
+# #     }
+
+# #     print(
+# #         "\nRows values:",
+# #         rows_values,
+# #     )
+
+# #     print(
+# #         "Columns values:",
+# #         columns_values,
+# #     )
+
+# #     if rows_values != {
+# #         EXPECTED_ROWS
+# #     }:
+
+# #         print(
+# #             "ERROR: Expected 256 rows."
+# #         )
+
+# #         failed_subjects.append(subject)
+
+# #         continue
+
+# #     if columns_values != {
+# #         EXPECTED_COLUMNS
+# #     }:
+
+# #         print(
+# #             "ERROR: Expected 256 columns."
+# #         )
+
+# #         failed_subjects.append(subject)
+
+# #         continue
+
+# #     rows = EXPECTED_ROWS
+# #     columns = EXPECTED_COLUMNS
+
+# #     # ==================================================================
+# #     # ORIENTATION
+# #     # ==================================================================
+
+# #     first = datasets[0]
+
+# #     if not hasattr(
+# #         first,
+# #         "ImageOrientationPatient",
+# #     ):
+
+# #         print(
+# #             "ERROR: ImageOrientationPatient missing."
+# #         )
+
+# #         failed_subjects.append(subject)
+
+# #         continue
+
+# #     orientation = np.asarray(
+# #         first.ImageOrientationPatient,
+# #         dtype=np.float64,
+# #     )
+
+# #     if orientation.size != 6:
+
+# #         print(
+# #             "ERROR: Invalid ImageOrientationPatient."
+# #         )
+
+# #         failed_subjects.append(subject)
+
+# #         continue
+
+# #     column_direction = normalize_vector(
+# #         orientation[:3]
+# #     )
+
+# #     row_direction = normalize_vector(
+# #         orientation[3:]
+# #     )
+
+# #     slice_direction = normalize_vector(
+# #         np.cross(
+# #             column_direction,
+# #             row_direction,
+# #         )
+# #     )
+
+# #     # ==================================================================
+# #     # PIXEL SPACING
+# #     # ==================================================================
+
+# #     if not hasattr(
+# #         first,
+# #         "PixelSpacing",
+# #     ):
+
+# #         print(
+# #             "ERROR: PixelSpacing missing."
+# #         )
+
+# #         failed_subjects.append(subject)
+
+# #         continue
+
+# #     pixel_spacing = np.asarray(
+# #         first.PixelSpacing,
+# #         dtype=np.float64,
+# #     )
+
+# #     if pixel_spacing.size != 2:
+
+# #         print(
+# #             "ERROR: Invalid PixelSpacing."
+# #         )
+
+# #         failed_subjects.append(subject)
+
+# #         continue
+
+# #     row_spacing = float(
+# #         pixel_spacing[0]
+# #     )
+
+# #     column_spacing = float(
+# #         pixel_spacing[1]
+# #     )
+
+# #     print(
+# #         "\nPixel spacing:",
+# #         row_spacing,
+# #         "x",
+# #         column_spacing,
+# #         "mm",
+# #     )
+
+# #     if not np.isclose(
+# #         row_spacing,
+# #         EXPECTED_PIXEL_SPACING,
+# #         atol=GEOMETRY_TOLERANCE,
+# #     ):
+
+# #         print(
+# #             "ERROR: Row spacing is not 1 mm."
+# #         )
+
+# #         failed_subjects.append(subject)
+
+# #         continue
+
+# #     if not np.isclose(
+# #         column_spacing,
+# #         EXPECTED_PIXEL_SPACING,
+# #         atol=GEOMETRY_TOLERANCE,
+# #     ):
+
+# #         print(
+# #             "ERROR: Column spacing is not 1 mm."
+# #         )
+
+# #         failed_subjects.append(subject)
+
+# #         continue
+
+# #     # ==================================================================
+# #     # GROUP BY ECHO
+# #     # ==================================================================
+
+# #     print(
+# #         "\n" + "-" * 70
+# #     )
+
+# #     print(
+# #         "GROUPING DICOM FILES BY ECHO"
+# #     )
+
+# #     print(
+# #         "-" * 70
+# #     )
+
+# #     echo_groups = defaultdict(list)
+
+# #     echo_group_failed = False
+
+# #     for ds in datasets:
+
+# #         if not hasattr(
+# #             ds,
+# #             "EchoNumbers",
+# #         ):
+
+# #             print(
+# #                 "ERROR: EchoNumbers missing."
+# #             )
+
+# #             echo_group_failed = True
+
+# #             break
+
+# #         try:
+
+# #             echo_number = int(
+# #                 ds.EchoNumbers
+# #             )
+
+# #         except Exception:
+
+# #             print(
+# #                 "ERROR: Invalid EchoNumbers value."
+# #             )
+
+# #             echo_group_failed = True
+
+# #             break
+
+# #         echo_groups[
+# #             echo_number
+# #         ].append(ds)
+
+# #     if echo_group_failed:
+
+# #         failed_subjects.append(subject)
+
+# #         continue
+
+# #     found_echo_numbers = set(
+# #         echo_groups.keys()
+# #     )
+
+# #     print(
+# #         "Echo numbers:",
+# #         sorted(found_echo_numbers),
+# #     )
+
+# #     if (
+# #         found_echo_numbers
+# #         != EXPECTED_ECHO_NUMBERS
+# #     ):
+
+# #         print(
+# #             "ERROR: Expected exactly echoes 1-5."
+# #         )
+
+# #         failed_subjects.append(subject)
+
+# #         continue
+
+# #     # ==================================================================
+# #     # SLICE COUNT
+# #     # ==================================================================
+
+# #     echo_slice_counts = {
+# #         echo: len(
+# #             echo_groups[echo]
+# #         )
+# #         for echo in sorted(
+# #             EXPECTED_ECHO_NUMBERS
+# #         )
+# #     }
+
+# #     print(
+# #         "Slices per echo:",
+# #         echo_slice_counts,
+# #     )
+
+# #     if any(
+# #         count
+# #         != EXPECTED_SLICES_PER_ECHO
+# #         for count in echo_slice_counts.values()
+# #     ):
+
+# #         print(
+# #             "ERROR: Expected 192 slices per echo."
+# #         )
+
+# #         failed_subjects.append(subject)
+
+# #         continue
+
+# #     if len(datasets) != (
+# #         EXPECTED_SLICES_PER_ECHO * 5
+# #     ):
+
+# #         print(
+# #             "ERROR: Expected 960 DICOM files."
+# #         )
+
+# #         failed_subjects.append(subject)
+
+# #         continue
+
+# #     # ==================================================================
+# #     # ECHO TIME VALIDATION
+# #     # ==================================================================
+
+# #     echo_times = {}
+
+# #     echo_time_failed = False
+
+# #     print(
+# #         "\n" + "-" * 70
+# #     )
+
+# #     print(
+# #         "ECHO TIME VERIFICATION"
+# #     )
+
+# #     print(
+# #         "-" * 70
+# #     )
+
+# #     for echo_number in sorted(
+# #         EXPECTED_ECHO_NUMBERS
+# #     ):
+
+# #         values = []
+
+# #         for ds in echo_groups[
+# #             echo_number
+# #         ]:
+
+# #             if not hasattr(
+# #                 ds,
+# #                 "EchoTime",
+# #             ):
+
+# #                 print(
+# #                     f"ERROR: Echo {echo_number} "
+# #                     "has no EchoTime."
+# #                 )
+
+# #                 echo_time_failed = True
+
+# #                 break
+
+# #             try:
+
+# #                 values.append(
+# #                     float(ds.EchoTime)
+# #                 )
+
+# #             except Exception:
+
+# #                 print(
+# #                     f"ERROR: Echo {echo_number} "
+# #                     "contains invalid EchoTime."
+# #                 )
+
+# #                 echo_time_failed = True
+
+# #                 break
+
+# #         if echo_time_failed:
+
+# #             break
+
+# #         rounded_values = {
+# #             round(
+# #                 value,
+# #                 5,
+# #             )
+# #             for value in values
+# #         }
+
+# #         if len(rounded_values) != 1:
+
+# #             print(
+# #                 f"ERROR: Echo {echo_number} "
+# #                 "has inconsistent EchoTime values."
+# #             )
+
+# #             print(
+# #                 "Values:",
+# #                 sorted(rounded_values),
+# #             )
+
+# #             echo_time_failed = True
+
+# #             break
+
+# #         echo_times[
+# #             echo_number
+# #         ] = float(
+# #             next(
+# #                 iter(rounded_values)
+# #             )
+# #         )
+
+# #         print(
+# #             f"Echo {echo_number}: "
+# #             f"TE={echo_times[echo_number]:.5f} ms"
+# #         )
+
+# #     if echo_time_failed:
+
+# #         failed_subjects.append(subject)
+
+# #         continue
+
+# #     te_values = [
+# #         echo_times[echo]
+# #         for echo in sorted(
+# #             EXPECTED_ECHO_NUMBERS
+# #         )
+# #     ]
+
+# #     if not all(
+# #         te_values[i]
+# #         <
+# #         te_values[i + 1]
+# #         for i in range(
+# #             len(te_values) - 1
+# #         )
+# #     ):
+
+# #         print(
+# #             "ERROR: Echo times are not strictly increasing."
+# #         )
+
+# #         failed_subjects.append(subject)
+
+# #         continue
+
+# #     # ==================================================================
+# #     # CROSS-ECHO GEOMETRY VALIDATION
+# #     # ==================================================================
+
+# #     print(
+# #         "\n" + "-" * 70
+# #     )
+
+# #     print(
+# #         "CROSS-ECHO GEOMETRY VERIFICATION"
+# #     )
+
+# #     print(
+# #         "-" * 70
+# #     )
+
+# #     reference_positions = None
+
+# #     geometry_failed = False
+
+# #     for echo_number in sorted(
+# #         EXPECTED_ECHO_NUMBERS
+# #     ):
+
+# #         group = echo_groups[
+# #             echo_number
+# #         ]
+
+# #         positions = []
+
+# #         for ds in group:
+
+# #             required_tags = [
+# #                 "ImagePositionPatient",
+# #                 "ImageOrientationPatient",
+# #                 "PixelSpacing",
+# #             ]
+
+# #             for tag in required_tags:
+
+# #                 if not hasattr(
+# #                     ds,
+# #                     tag,
+# #                 ):
+
+# #                     print(
+# #                         f"ERROR: Echo {echo_number} "
+# #                         f"missing {tag}."
+# #                     )
+
+# #                     geometry_failed = True
+
+# #                     break
+
+# #             if geometry_failed:
+
+# #                 break
+
+# #             position = np.asarray(
+# #                 ds.ImagePositionPatient,
+# #                 dtype=np.float64,
+# #             )
+
+# #             if position.size != 3:
+
+# #                 print(
+# #                     f"ERROR: Echo {echo_number} "
+# #                     "has invalid ImagePositionPatient."
+# #                 )
+
+# #                 geometry_failed = True
+
+# #                 break
+
+# #             positions.append(position)
+
+# #         if geometry_failed:
+
+# #             break
+
+# #         # --------------------------------------------------------------
+# #         # Sort spatially
+# #         # --------------------------------------------------------------
+
+# #         positions = sorted(
+# #             positions,
+# #             key=lambda position: float(
+# #                 np.dot(
+# #                     position,
+# #                     slice_direction,
+# #                 )
+# #             ),
+# #         )
+
+# #         positions = np.asarray(
+# #             positions,
+# #             dtype=np.float64,
+# #         )
+
+# #         # --------------------------------------------------------------
+# #         # Check duplicate slice positions
+# #         # --------------------------------------------------------------
+
+# #         rounded_positions = {
+# #             tuple(
+# #                 np.round(
+# #                     position,
+# #                     5,
+# #                 )
+# #             )
+# #             for position in positions
+# #         }
+
+# #         if len(rounded_positions) != (
+# #             EXPECTED_SLICES_PER_ECHO
+# #         ):
+
+# #             print(
+# #                 f"ERROR: Echo {echo_number} "
+# #                 "contains duplicate slice positions."
+# #             )
+
+# #             geometry_failed = True
+
+# #             break
+
+# #         # --------------------------------------------------------------
+# #         # Cross-echo comparison
+# #         # --------------------------------------------------------------
+
+# #         if reference_positions is None:
+
+# #             reference_positions = positions
+
+# #         else:
+
+# #             if not np.allclose(
+# #                 positions,
+# #                 reference_positions,
+# #                 atol=GEOMETRY_TOLERANCE,
+# #             ):
+
+# #                 print(
+# #                     f"ERROR: Echo {echo_number} "
+# #                     "does not match Echo 1 spatial geometry."
+# #                 )
+
+# #                 geometry_failed = True
+
+# #                 break
+
+# #     if geometry_failed:
+
+# #         failed_subjects.append(subject)
+
+# #         continue
+
+# #     print(
+# #         "Cross-echo spatial geometry: PASS"
+# #     )
+
+# #     # ==================================================================
+# #     # PROCESS ECHOES
+# #     # ==================================================================
+
+# #     subject_success = True
+
+# #     subject_output_files = []
+
+# #     for echo_number in sorted(
+# #         EXPECTED_ECHO_NUMBERS
+# #     ):
+
+# #         print(
+# #             "\n" + "-" * 70
+# #         )
+
+# #         print(
+# #             f"PROCESSING ECHO {echo_number}"
+# #         )
+
+# #         print(
+# #             "-" * 70
+# #         )
+
+# #         group = sorted(
+# #             echo_groups[echo_number],
+# #             key=lambda ds: spatial_coordinate(
+# #                 ds,
+# #                 slice_direction,
+# #             ),
+# #         )
+
+# #         # --------------------------------------------------------------
+# #         # Calculate slice spacing
+# #         # --------------------------------------------------------------
+
+# #         positions = np.asarray(
+# #             [
+# #                 ds.ImagePositionPatient
+# #                 for ds in group
+# #             ],
+# #             dtype=np.float64,
+# #         )
+
+# #         coordinates = np.asarray(
+# #             [
+# #                 np.dot(
+# #                     position,
+# #                     slice_direction,
+# #                 )
+# #                 for position in positions
+# #             ],
+# #             dtype=np.float64,
+# #         )
+
+# #         differences = np.diff(
+# #             coordinates
+# #         )
+
+# #         if len(differences) == 0:
+
+# #             print(
+# #                 "ERROR: Cannot calculate slice spacing."
+# #             )
+
+# #             subject_success = False
+
+# #             break
+
+# #         slice_spacing = float(
+# #             np.median(
+# #                 np.abs(
+# #                     differences
+# #                 )
+# #             )
+# #         )
+
+# #         spacing_deviation = float(
+# #             np.max(
+# #                 np.abs(
+# #                     np.abs(
+# #                         differences
+# #                     )
+# #                     - slice_spacing
+# #                 )
+# #             )
+# #         )
+
+# #         print(
+# #             "Calculated slice spacing:",
+# #             slice_spacing,
+# #             "mm",
+# #         )
+
+# #         print(
+# #             "Maximum spacing deviation:",
+# #             spacing_deviation,
+# #             "mm",
+# #         )
+
+# #         if slice_spacing <= 0:
+
+# #             print(
+# #                 "ERROR: Invalid slice spacing."
+# #             )
+
+# #             subject_success = False
+
+# #             break
+
+# #         if (
+# #             spacing_deviation
+# #             > SLICE_SPACING_TOLERANCE
+# #         ):
+
+# #             print(
+# #                 "ERROR: Slice spacing is inconsistent."
+# #             )
+
+# #             subject_success = False
+
+# #             break
+
+# #         # --------------------------------------------------------------
+# #         # Load pixels
+# #         # --------------------------------------------------------------
+
+# #         slices = []
+
+# #         for index, ds in enumerate(
+# #             group,
+# #             start=1,
+# #         ):
+
+# #             try:
+
+# #                 pixel_array = ds.pixel_array
+
+# #             except Exception as e:
+
+# #                 print(
+# #                     "\nERROR reading pixel data:"
+# #                 )
+
+# #                 print(
+# #                     "Echo:",
+# #                     echo_number,
+# #                 )
+
+# #                 print(
+# #                     "Slice:",
+# #                     index,
+# #                 )
+
+# #                 print(
+# #                     "Reason:",
+# #                     e,
+# #                 )
+
+# #                 subject_success = False
+
+# #                 break
+
+# #             if pixel_array.shape != (
+# #                 rows,
+# #                 columns,
+# #             ):
+
+# #                 print(
+# #                     "ERROR: Unexpected pixel shape:",
+# #                     pixel_array.shape,
+# #                 )
+
+# #                 subject_success = False
+
+# #                 break
+
+# #             # ----------------------------------------------------------
+# #             # DICOM rescale
+# #             # ----------------------------------------------------------
+
+# #             slope = float(
+# #                 getattr(
+# #                     ds,
+# #                     "RescaleSlope",
+# #                     1.0,
+# #                 )
+# #             )
+
+# #             intercept = float(
+# #                 getattr(
+# #                     ds,
+# #                     "RescaleIntercept",
+# #                     0.0,
+# #                 )
+# #             )
+
+# #             pixel_array = (
+# #                 pixel_array.astype(
+# #                     np.float32
+# #                 )
+# #                 * slope
+# #                 + intercept
+# #             )
+
+# #             if not np.all(
+# #                 np.isfinite(pixel_array)
+# #             ):
+
+# #                 print(
+# #                     "ERROR: Pixel data contains NaN/Inf."
+# #                 )
+
+# #                 subject_success = False
+
+# #                 break
+
+# #             slices.append(
+# #                 pixel_array
+# #             )
+
+# #         if not subject_success:
+
+# #             break
+
+# #         # --------------------------------------------------------------
+# #         # Create 3-D volume
+# #         # --------------------------------------------------------------
+
+# #         volume = np.stack(
+# #             slices,
+# #             axis=2,
+# #         )
+
+# #         expected_shape = (
+# #             rows,
+# #             columns,
+# #             EXPECTED_SLICES_PER_ECHO,
+# #         )
+
+# #         if volume.shape != expected_shape:
+
+# #             print(
+# #                 "ERROR: Unexpected volume shape:",
+# #                 volume.shape,
+# #             )
+
+# #             subject_success = False
+
+# #             break
+
+# #         print(
+# #             "Volume shape:",
+# #             volume.shape,
+# #         )
+
+# #         print(
+# #             "Echo time:",
+# #             echo_times[echo_number],
+# #             "ms",
+# #         )
+
+# #         print(
+# #             "Intensity min:",
+# #             float(volume.min()),
+# #         )
+
+# #         print(
+# #             "Intensity max:",
+# #             float(volume.max()),
+# #         )
+
+# #         print(
+# #             "Intensity mean:",
+# #             float(volume.mean()),
+# #         )
+
+# #         print(
+# #             "Intensity std:",
+# #             float(volume.std()),
+# #         )
+
+# #         # ==================================================================
+# #         # DICOM LPS -> NIFTI RAS AFFINE
+# #         # ==================================================================
+
+# #         first_position = np.asarray(
+# #             group[0].ImagePositionPatient,
+# #             dtype=np.float64,
+# #         )
+
+# #         lps_affine = np.eye(
+# #             4,
+# #             dtype=np.float64,
+# #         )
+
+# #         # Pixel array:
+# #         #   axis 0 = rows
+# #         #   axis 1 = columns
+# #         #   axis 2 = slices
+# #         #
+# #         # DICOM:
+# #         #   ImageOrientationPatient[:3]
+# #         #       = direction of increasing columns
+# #         #
+# #         #   ImageOrientationPatient[3:]
+# #         #       = direction of increasing rows
+# #         #
+# #         # Therefore the affine for the numpy volume is:
+# #         #   axis 0 -> row direction
+# #         #   axis 1 -> column direction
+# #         #   axis 2 -> slice direction
+
+# #         lps_affine[:3, 0] = (
+# #             row_direction
+# #             * row_spacing
+# #         )
+
+# #         lps_affine[:3, 1] = (
+# #             column_direction
+# #             * column_spacing
+# #         )
+
+# #         lps_affine[:3, 2] = (
+# #             slice_direction
+# #             * slice_spacing
+# #         )
+
+# #         lps_affine[:3, 3] = (
+# #             first_position
+# #         )
+
+# #         # DICOM LPS -> NIfTI RAS
+
+# #         lps_to_ras = np.diag(
+# #             [
+# #                 -1.0,
+# #                 -1.0,
+# #                  1.0,
+# #                  1.0,
+# #             ]
+# #         )
+
+# #         ras_affine = (
+# #             lps_to_ras
+# #             @
+# #             lps_affine
+# #         )
+
+# #         if not np.all(
+# #             np.isfinite(ras_affine)
+# #         ):
+
+# #             print(
+# #                 "ERROR: NIfTI affine contains NaN/Inf."
+# #             )
+
+# #             subject_success = False
+
+# #             break
+
+# #         # ==================================================================
+# #         # CREATE NIFTI
+# #         # ==================================================================
+
+# #         nii = nib.Nifti1Image(
+# #             volume,
+# #             ras_affine,
+# #         )
+
+# #         nii.header.set_xyzt_units(
+# #             "mm"
+# #         )
+
+# #         nii.header["descrip"] = (
+# #             f"COBRE 5-echo MPRAGE "
+# #             f"Subject={subject} "
+# #             f"Session={session} "
+# #             f"Echo={echo_number} "
+# #             f"TE={echo_times[echo_number]:.5f}ms"
+# #         )
+
+# #         output_path = os.path.join(
+# #             OUTPUT_ROOT,
+# #             f"{subject}_echo{echo_number}.nii.gz",
+# #         )
+
+# #         # ==================================================================
+# #         # EXISTING INDIVIDUAL OUTPUT
+# #         # ==================================================================
+
+# #         if os.path.exists(
+# #             output_path
+# #         ):
+
+# #             print(
+# #                 "\nOutput already exists:"
+# #             )
+
+# #             print(
+# #                 output_path
+# #             )
+
+# #             if verify_existing_nifti(
+# #                 output_path,
+# #                 volume.shape,
+# #             ):
+
+# #                 print(
+# #                     "Existing file verification: PASS"
+# #                 )
+
+# #                 subject_output_files.append(
+# #                     output_path
+# #                 )
+
+# #                 continue
+
+# #             print(
+# #                 "Existing file is invalid."
+# #             )
+
+# #             print(
+# #                 "It will be replaced."
+# #             )
+
+# #             try:
+
+# #                 os.remove(
+# #                     output_path
+# #                 )
+
+# #             except Exception as e:
+
+# #                 print(
+# #                     "ERROR: Could not remove invalid "
+# #                     "existing output:",
+# #                     e,
+# #                 )
+
+# #                 subject_success = False
+
+# #                 break
+
+# #         # ==================================================================
+# #         # SAVE
+# #         # ==================================================================
+
+# #         print(
+# #             "\nSaving NIfTI:"
+# #         )
+
+# #         print(
+# #             output_path
+# #         )
+
+# #         try:
+
+# #             nib.save(
+# #                 nii,
+# #                 output_path,
+# #             )
+
+# #         except Exception as e:
+
+# #             print(
+# #                 "ERROR saving NIfTI:",
+# #                 e,
+# #             )
+
+# #             subject_success = False
+
+# #             break
+
+# #         # ==================================================================
+# #         # RELOAD + VERIFY
+# #         # ==================================================================
+
+# #         try:
+
+# #             check = nib.load(
+# #                 output_path
+# #             )
+
+# #             check_data = check.get_fdata(
+# #                 dtype=np.float32
+# #             )
+
+# #         except Exception as e:
+
+# #             print(
+# #                 "ERROR reloading saved NIfTI:",
+# #                 e,
+# #             )
+
+# #             subject_success = False
+
+# #             break
+
+# #         if check.shape != volume.shape:
+
+# #             print(
+# #                 "ERROR: Saved NIfTI shape mismatch."
+# #             )
+
+# #             subject_success = False
+
+# #             break
+
+# #         voxel_size = (
+# #             check.header
+# #             .get_zooms()[:3]
+# #         )
+
+# #         expected_voxel_size = (
+# #             row_spacing,
+# #             column_spacing,
+# #             slice_spacing,
+# #         )
+
+# #         if not np.allclose(
+# #             voxel_size,
+# #             expected_voxel_size,
+# #             atol=0.01,
+# #         ):
+
+# #             print(
+# #                 "ERROR: Saved NIfTI voxel size mismatch."
+# #             )
+
+# #             print(
+# #                 "Expected:",
+# #                 expected_voxel_size,
+# #             )
+
+# #             print(
+# #                 "Found:",
+# #                 voxel_size,
+# #             )
+
+# #             subject_success = False
+
+# #             break
+
+# #         if not np.all(
+# #             np.isfinite(check_data)
+# #         ):
+
+# #             print(
+# #                 "ERROR: Saved NIfTI contains NaN/Inf."
+# #             )
+
+# #             subject_success = False
+
+# #             break
+
+# #         if not np.all(
+# #             np.isfinite(check.affine)
+# #         ):
+
+# #             print(
+# #                 "ERROR: Saved NIfTI affine contains NaN/Inf."
+# #             )
+
+# #             subject_success = False
+
+# #             break
+
+# #         actual_voxels = int(
+# #             np.prod(
+# #                 check.shape
+# #             )
+# #         )
+
+# #         expected_voxels = int(
+# #             np.prod(
+# #                 volume.shape
+# #             )
+# #         )
+
+# #         if actual_voxels != expected_voxels:
+
+# #             print(
+# #                 "ERROR: Voxel count mismatch."
+# #             )
+
+# #             subject_success = False
+
+# #             break
+
+# #         print(
+# #             f"Echo {echo_number} conversion verification: PASS"
+# #         )
+
+# #         subject_output_files.append(
+# #             output_path
+# #         )
+
+# #     # ==================================================================
+# #     # SUBJECT FAILURE
+# #     # ==================================================================
+
+# #     if not subject_success:
+
+# #         print(
+# #             "\nSTATUS: FAILED"
+# #         )
+
+# #         # Remove only outputs created/accepted during this subject
+# #         # conversion. Unrelated subjects are never touched.
+
+# #         for path in subject_output_files:
+
+# #             try:
+
+# #                 if os.path.exists(path):
+
+# #                     os.remove(path)
+
+# #                     print(
+# #                         "Removed incomplete output:",
+# #                         os.path.basename(path),
+# #                     )
+
+# #             except Exception as e:
+
+# #                 print(
+# #                     "WARNING: Could not remove incomplete output:",
+# #                     path,
+# #                     e,
+# #                 )
+
+# #         failed_subjects.append(
+# #             subject
+# #         )
+
+# #         continue
+
+# #     # ==================================================================
+# #     # FINAL SUBJECT VERIFICATION
+# #     # ==================================================================
+
+# #     if len(subject_output_files) != 5:
+
+# #         print(
+# #             "\nERROR: Expected exactly five output NIfTIs."
+# #         )
+
+# #         failed_subjects.append(
+# #             subject
+# #         )
+
+# #         continue
+
+# #     final_valid = True
+
+# #     for path in subject_output_files:
+
+# #         if not verify_existing_nifti(
+# #             path,
+# #             (
+# #                 EXPECTED_ROWS,
+# #                 EXPECTED_COLUMNS,
+# #                 EXPECTED_SLICES_PER_ECHO,
+# #             ),
+# #         ):
+
+# #             print(
+# #                 "ERROR: Final output verification failed:",
+# #                 path,
+# #             )
+
+# #             final_valid = False
+
+# #             break
+
+# #     if not final_valid:
+
+# #         failed_subjects.append(
+# #             subject
+# #         )
+
+# #         continue
+
+# #     # ==================================================================
+# #     # SUCCESS
+# #     # ==================================================================
+
+# #     print(
+# #         "\n" + "=" * 70
+# #     )
+
+# #     print(
+# #         f"SUBJECT {subject} COMPLETED SUCCESSFULLY"
+# #     )
+
+# #     print(
+# #         "=" * 70
+# #     )
+
+# #     for path in subject_output_files:
+
+# #         print(
+# #             "  ",
+# #             os.path.basename(path),
+# #         )
+
+# #     successful_subjects.append(
+# #         subject
+# #     )
+
+# #     total_echo_volumes += 5
+
+
+# # # ======================================================================
+# # # FINAL SUMMARY
+# # # ======================================================================
+
+# # print("\n" + "=" * 80)
+# # print("MPRAGE 5-ECHO CONVERSION SUMMARY")
+# # print("=" * 80)
+
+# # print(
+# #     "Subjects selected in manifest :",
+# #     len(selected_rows),
+# # )
+
+# # print(
+# #     "Subjects successfully processed:",
+# #     len(successful_subjects),
+# # )
+
+# # print(
+# #     "Subjects skipped              :",
+# #     len(skipped_subjects),
+# # )
+
+# # print(
+# #     "Subjects failed               :",
+# #     len(failed_subjects),
+# # )
+
+# # print(
+# #     "Total echo volumes verified   :",
+# #     total_echo_volumes,
+# # )
+
+
+# # # ======================================================================
+# # # SUCCESSFUL SUBJECTS
+# # # ======================================================================
+
+# # if successful_subjects:
+
+# #     print(
+# #         "\nSuccessful subjects:"
+# #     )
+
+# #     for subject in successful_subjects:
+
+# #         print(
+# #             "  ",
+# #             subject,
+# #         )
+
+
+# # # ======================================================================
+# # # SKIPPED SUBJECTS
+# # # ======================================================================
+
+# # if skipped_subjects:
+
+# #     print(
+# #         "\nSkipped subjects:"
+# #     )
+
+# #     for subject in skipped_subjects:
+
+# #         print(
+# #             "  ",
+# #             subject,
+# #         )
+
+
+# # # ======================================================================
+# # # FAILED SUBJECTS
+# # # ======================================================================
+
+# # if failed_subjects:
+
+# #     print(
+# #         "\nFailed subjects:"
+# #     )
+
+# #     for subject in failed_subjects:
+
+# #         print(
+# #             "  ",
+# #             subject,
+# #         )
+
+
+# # # ======================================================================
+# # # OUTPUT DIRECTORY CHECK
+# # # ======================================================================
+
+# # print(
+# #     "\n" + "=" * 80
+# # )
+
+# # print(
+# #     "CHECKING CONVERTED OUTPUTS"
+# # )
+
+# # print(
+# #     "=" * 80
+# # )
+
+
+# # output_files = sorted(
+# #     [
+# #         os.path.join(
+# #             OUTPUT_ROOT,
+# #             name,
+# #         )
+# #         for name in os.listdir(
+# #             OUTPUT_ROOT
+# #         )
+# #         if name.endswith(
+# #             ".nii.gz"
+# #         )
+# #         and "_echo" in name
+# #     ]
+# # )
+
+
+# # print(
+# #     "NIfTI echo files currently present:",
+# #     len(output_files),
+# # )
+
+
+# # # ======================================================================
 # # # FINAL STATUS
-# # # ================================================================
+# # # ======================================================================
 
-# # print("\n" + "=" * 70)
-# # print("MPRAGE 5-ECHO DICOM -> NIFTI COMPLETED SUCCESSFULLY")
-# # print("=" * 70)
+# # print(
+# #     "\n" + "=" * 80
+# # )
 
-# # print("\nSubject:")
-# # print(SUBJECT_ID)
+# # if failed_subjects:
 
-# # print("\nInput:")
-# # print(DICOM_DIR)
-
-# # print("\nOutput:")
-# # print(OUTPUT_DIR)
-
-# # print("\nGenerated NIfTI volumes:")
-
-# # for path in converted_files:
 # #     print(
-# #         "  ",
-# #         os.path.basename(path)
+# #         "STATUS: CONVERSION COMPLETED WITH FAILURES"
 # #     )
 
-
-# # print("\nAcquisition:")
-# # print("  Echoes              : 5")
-# # print("  Slices per echo     : 192")
-# # print("  Matrix              : 256 x 256")
-# # print("  Total DICOM files   : 960")
-# # print("  Acquisition type    : 3D")
-# # print("  Slice thickness     : 1 mm")
-
-# # print("\nEcho times:")
-# # for echo, te in EXPECTED_ECHOES.items():
 # #     print(
-# #         f"  Echo {echo}: {te} ms"
+# #         "Do NOT proceed to later preprocessing "
+# #         "for failed subjects."
 # #     )
 
+# # else:
 
-# # print("\nIMPORTANT:")
+# #     print(
+# #         "STATUS: MPRAGE 5-ECHO CONVERSION COMPLETED"
+# #     )
+
 # # print(
-# #     "The five echo volumes have been kept separate."
+# #     "=" * 80
 # # )
 
 # # print(
-# #     "Do NOT run BET, intensity normalization, "
-# #     "or MNI registration yet."
+# #     "\nSelection manifest used:"
 # # )
 
 # # print(
-# #     "The next step is to inspect and compare "
-# #     "the five converted NIfTI volumes."
+# #     MANIFEST_PATH
 # # )
 
-# # print("=" * 70)
+# # print(
+# #     "\nProcessed NIfTI files are located under:"
+# # )
 
-# # src\convert_mprage_5e.py
+# # print(
+# #     OUTPUT_ROOT
+# # )
+
+# # print(
+# #     "\nRaw DICOM files were not modified."
+# # )
+
+# # print(
+# #     "All five echoes remain separate."
+# # )
+
+# # print(
+# #     "Do NOT start later preprocessing until "
+# #     "conversion QC is verified."
+# # )
+
+# # print(
+# #     "=" * 80
+# # )
+
+
+# # src/convert_mprage_5e.py
+
+# """
+# ======================================================================
+# COBRE MPRAGE DICOM -> NIFTI CONVERSION
+# ======================================================================
+
+# Supports:
+#     1. 5ECHO MPRAGE
+#     2. RMS MPRAGE
+
+# The acquisition type is obtained from:
+#     processed_data/smri/mprage_selection/
+#     mprage_selection_manifest.csv
+
+# 5ECHO:
+#     960 DICOM files
+#     5 echoes
+#     192 slices per echo
+
+#     Output:
+#         SUBJECT_echo1.nii.gz
+#         SUBJECT_echo2.nii.gz
+#         SUBJECT_echo3.nii.gz
+#         SUBJECT_echo4.nii.gz
+#         SUBJECT_echo5.nii.gz
+
+# RMS:
+#     192 DICOM files
+#     single reconstructed structural volume
+
+#     Output:
+#         SUBJECT_rms.nii.gz
+
+# Important:
+#     - Exactly one selected acquisition per subject.
+#     - No averaging of 5ECHO data.
+#     - RMS is NOT duplicated into five echoes.
+#     - Raw DICOM files are never modified.
+#     - Existing valid outputs are preserved.
+#     - Invalid/incomplete outputs are regenerated.
+#     - DICOM LPS -> NIfTI RAS affine is constructed explicitly.
+# ======================================================================
+# """
+
 # import os
-# import glob
+# import csv
 # import argparse
-# import collections
+# from collections import defaultdict
 
 # import numpy as np
 # import pydicom
 # import nibabel as nib
 
 
-# # ================================================================
-# # COBRE MPRAGE 5-ECHO DICOM -> NIFTI CONVERSION
-# #
-# # Purpose:
-# #   Automatically discover valid COBRE 5-echo MPRAGE series and
-# #   convert each echo into a separate 3-D NIfTI volume.
-# #
-# # Important:
-# #   - No hardcoded subject IDs
-# #   - No hardcoded ZIP name
-# #   - No hardcoded Session_1
-# #   - No hardcoded MPRAGE series number
-# #   - No hardcoded EchoTimes
-# #   - No hardcoded 192 slices
-# #   - No processed files are written to temp_folder
-# #   - Multiple MPRAGE candidates are NOT automatically selected
-# #   - Existing valid output files are preserved
-# #
-# # Input:
-# #   temp_folder\...\cobre_xxxxx\Axxxxxxx\...
-# #
-# # Output:
-# #   processed_data\smri\mprage_5e\<SUBJECT>_echo<N>.nii.gz
-# #
-# # Usage:
-# #
-# #   python src\convert_mprage_5e.py
-# #
-# #   OR:
-# #
-# #   python src\convert_mprage_5e.py --root "path\to\cobre_dataset"
-# #
-# # ================================================================
+# # ======================================================================
+# # CONSTANTS
+# # ======================================================================
+
+# EXPECTED_ROWS = 256
+# EXPECTED_COLUMNS = 256
+# EXPECTED_SLICES = 192
+
+# EXPECTED_5ECHO_FILES = 960
+# EXPECTED_RMS_FILES = 192
+
+# EXPECTED_ECHO_NUMBERS = {1, 2, 3, 4, 5}
+
+# EXPECTED_ECHO_TIMES = {
+#     1: 1.64,
+#     2: 3.50,
+#     3: 5.36,
+#     4: 7.22,
+#     5: 9.08,
+# }
+
+# EXPECTED_PIXEL_SPACING = 1.0
+
+# SLICE_SPACING_TOLERANCE = 0.05
+# GEOMETRY_TOLERANCE = 0.01
 
 
-# print("=" * 80)
-# print("COBRE MPRAGE 5-ECHO DICOM -> NIFTI CONVERSION")
-# print("=" * 80)
-
-
-# # ================================================================
-# # COMMAND-LINE ARGUMENTS
-# # ================================================================
+# # ======================================================================
+# # ARGUMENTS
+# # ======================================================================
 
 # parser = argparse.ArgumentParser(
 #     description=(
-#         "Automatically discover and convert COBRE "
-#         "5-echo MPRAGE DICOM series to separate NIfTI volumes."
+#         "Convert selected COBRE MPRAGE acquisitions "
+#         "(5ECHO or RMS) to NIfTI."
 #     )
 # )
 
 # parser.add_argument(
-#     "--root",
+#     "--manifest",
 #     type=str,
 #     default=None,
-#     help=(
-#         "Root directory containing COBRE subject folders. "
-#         "If omitted, the current cobre_07325 dataset is used."
-#     )
+#     help="Path to mprage_selection_manifest.csv.",
+# )
+
+# parser.add_argument(
+#     "--output",
+#     type=str,
+#     default=None,
+#     help="Output directory for NIfTI files.",
 # )
 
 # args = parser.parse_args()
 
 
-# # ================================================================
-# # INPUT ROOT
-# # ================================================================
+# # ======================================================================
+# # PATHS
+# # ======================================================================
 
-# if args.root:
+# if args.manifest:
 
-#     INPUT_ROOT = os.path.abspath(
-#         args.root
+#     MANIFEST_PATH = os.path.abspath(
+#         args.manifest
 #     )
 
 # else:
 
-#     INPUT_ROOT = os.path.abspath(
+#     MANIFEST_PATH = os.path.abspath(
 #         os.path.join(
-#             "temp_folder",
-#             "human",
-#             "dicom",
-#             "triotim",
-#             "vcalhoun",
-#             "cobre_07325"
+#             "processed_data",
+#             "smri",
+#             "mprage_selection",
+#             "mprage_selection_manifest.csv",
 #         )
 #     )
 
 
-# # ================================================================
-# # OUTPUT DIRECTORY
-# # ================================================================
+# if args.output:
 
-# # IMPORTANT:
-# # All processed files go under processed_data.
-# # Nothing generated by this script is saved in temp_folder.
-
-# OUTPUT_ROOT = os.path.abspath(
-#     os.path.join(
-#         "processed_data",
-#         "smri",
-#         "mprage_5e"
+#     OUTPUT_ROOT = os.path.abspath(
+#         args.output
 #     )
-# )
 
-# os.makedirs(
-#     OUTPUT_ROOT,
-#     exist_ok=True
-# )
+# else:
+
+#     OUTPUT_ROOT = os.path.abspath(
+#         os.path.join(
+#             "processed_data",
+#             "smri",
+#             "mprage_5e",
+#         )
+#     )
 
 
-# print("\nInput dataset:")
-# print(INPUT_ROOT)
+# # ======================================================================
+# # HEADER
+# # ======================================================================
 
-# print("\nProcessed output directory:")
+# print("=" * 80)
+# print("COBRE MPRAGE DICOM -> NIFTI CONVERSION")
+# print("=" * 80)
+
+# print("\nSelection manifest:")
+# print(MANIFEST_PATH)
+
+# print("\nNIfTI output directory:")
 # print(OUTPUT_ROOT)
 
 
-# # ================================================================
-# # VERIFY INPUT ROOT
-# # ================================================================
+# # ======================================================================
+# # MANIFEST CHECK
+# # ======================================================================
 
-# if not os.path.isdir(INPUT_ROOT):
+# if not os.path.isfile(
+#     MANIFEST_PATH
+# ):
 
 #     raise FileNotFoundError(
-#         "\nInput dataset not found:\n"
-#         f"{INPUT_ROOT}\n\n"
-#         "Use --root to specify the extracted COBRE dataset."
+#         "\nSelection manifest not found:\n"
+#         f"{MANIFEST_PATH}\n\n"
+#         "Run check_mprage_sessions.py first."
 #     )
 
 
-# # ================================================================
-# # DISCOVER SUBJECTS
-# # ================================================================
+# # ======================================================================
+# # LOAD MANIFEST
+# # ======================================================================
 
-# subjects = sorted(
-#     [
-#         name
-#         for name in os.listdir(INPUT_ROOT)
-#         if os.path.isdir(
-#             os.path.join(
-#                 INPUT_ROOT,
-#                 name
+# selected_rows = []
+
+# with open(
+#     MANIFEST_PATH,
+#     "r",
+#     newline="",
+#     encoding="utf-8",
+# ) as csv_file:
+
+#     reader = csv.DictReader(
+#         csv_file
+#     )
+
+#     required_columns = {
+#         "subject",
+#         "session",
+#         "series",
+#         "series_path",
+#         "selection_status",
+#         "acquisition_type",
+#     }
+
+#     missing = (
+#         required_columns
+#         - set(reader.fieldnames or [])
+#     )
+
+#     if missing:
+
+#         raise RuntimeError(
+#             "\nManifest is missing required columns:\n"
+#             + ", ".join(
+#                 sorted(missing)
 #             )
 #         )
-#         and name.upper().startswith("A")
-#     ]
+
+#     for row in reader:
+
+#         if (
+#             row.get(
+#                 "selection_status",
+#                 "",
+#             )
+#             .strip()
+#             .upper()
+#             == "SELECTED"
+#         ):
+
+#             selected_rows.append(
+#                 row
+#             )
+
+
+# if not selected_rows:
+
+#     raise RuntimeError(
+#         "\nNo SELECTED acquisitions were found "
+#         "in the manifest."
+#     )
+
+
+# # ======================================================================
+# # ONE SELECTION PER SUBJECT
+# # ======================================================================
+
+# selected_by_subject = {}
+
+# for row in selected_rows:
+
+#     subject = row[
+#         "subject"
+#     ].strip()
+
+#     if subject in selected_by_subject:
+
+#         raise RuntimeError(
+#             "\nMore than one selected acquisition "
+#             f"found for {subject}."
+#         )
+
+#     selected_by_subject[
+#         subject
+#     ] = row
+
+
+# selected_rows = sorted(
+#     selected_rows,
+#     key=lambda row:
+#         row["subject"].strip(),
 # )
 
 
 # print(
-#     "\nSubjects detected:",
-#     len(subjects)
+#     "\nSelected acquisitions:",
+#     len(selected_rows),
 # )
 
 
-# if not subjects:
-
-#     raise RuntimeError(
-#         "No COBRE subject directories were detected."
-#     )
-
-
-# for subject in subjects:
+# for row in selected_rows:
 
 #     print(
-#         "  ",
-#         subject
+#         f"  {row['subject']} | "
+#         f"{row['session']} | "
+#         f"{row['acquisition_type']} | "
+#         f"{row['series']}"
 #     )
 
 
-# # ================================================================
+# # ======================================================================
+# # OUTPUT DIRECTORY
+# # ======================================================================
+
+# os.makedirs(
+#     OUTPUT_ROOT,
+#     exist_ok=True,
+# )
+
+
+# # ======================================================================
 # # HELPER FUNCTIONS
-# # ================================================================
+# # ======================================================================
 
-# def get_dicom_files(series_path):
-
+# def get_dicom_files(
+#     series_path,
+# ):
 #     """
-#     Return files directly inside a series directory.
-
-#     The function does not assume the extension is .dcm because
-#     DICOM files may sometimes have no extension.
+#     Return all direct files in a DICOM series.
 #     """
 
-#     files = [
-#         path
-#         for path in glob.glob(
-#             os.path.join(
-#                 series_path,
-#                 "*"
-#             )
+#     if not os.path.isdir(
+#         series_path
+#     ):
+
+#         return []
+
+#     files = []
+
+#     for name in os.listdir(
+#         series_path
+#     ):
+
+#         path = os.path.join(
+#             series_path,
+#             name,
 #         )
-#         if os.path.isfile(path)
-#     ]
+
+#         if os.path.isfile(
+#             path
+#         ):
+
+#             files.append(
+#                 path
+#             )
 
 #     return sorted(files)
 
 
-# def is_mprage_series(series_name):
-
+# def read_dicom(
+#     path,
+# ):
 #     """
-#     Detect MPRAGE 5e series by directory name.
-#     """
-
-#     name = series_name.lower()
-
-#     return (
-#         "mprage_5e" in name
-#     )
-
-
-# def read_metadata(dicom_path):
-
-#     """
-#     Read DICOM metadata without loading pixel data.
+#     Read DICOM including pixel data.
 #     """
 
 #     return pydicom.dcmread(
-#         dicom_path,
-#         stop_before_pixels=True
+#         path,
+#         stop_before_pixels=False,
 #     )
 
 
-# def safe_float(value):
-
+# def normalize_vector(
+#     vector,
+# ):
 #     """
-#     Convert a DICOM value to float.
-#     """
-
-#     return float(value)
-
-
-# def spatial_coordinate(ds, slice_direction):
-
-#     """
-#     Calculate scalar position along the slice direction.
-#     """
-
-#     position = np.asarray(
-#         ds.ImagePositionPatient,
-#         dtype=np.float64
-#     )
-
-#     return float(
-#         np.dot(
-#             position,
-#             slice_direction
-#         )
-#     )
-
-
-# def normalize_vector(vector):
-
-#     """
-#     Normalize a vector.
+#     Normalize a 3-D vector.
 #     """
 
 #     vector = np.asarray(
 #         vector,
-#         dtype=np.float64
+#         dtype=np.float64,
 #     )
 
-#     norm = np.linalg.norm(vector)
+#     norm = np.linalg.norm(
+#         vector
+#     )
 
-#     if norm == 0:
+#     if norm <= 0:
 
 #         raise RuntimeError(
-#             "Encountered zero-length direction vector."
+#             "Zero-length direction vector."
 #         )
 
 #     return vector / norm
 
 
-# # ================================================================
-# # DISCOVER MPRAGE CANDIDATES
-# # ================================================================
+# def get_orientation(
+#     ds,
+# ):
+#     """
+#     Get row, column and slice directions.
+#     """
 
-# print("\n" + "=" * 80)
-# print("DISCOVERING MPRAGE 5e SERIES")
-# print("=" * 80)
-
-
-# candidates = []
-
-# subjects_without_mprage = []
-# subjects_with_multiple_mprage = []
-
-
-# for subject in subjects:
-
-#     subject_path = os.path.join(
-#         INPUT_ROOT,
-#         subject
-#     )
-
-#     subject_candidates = []
-
-
-#     # ------------------------------------------------------------
-#     # Discover all directories recursively
-#     # ------------------------------------------------------------
-
-#     for current_root, dirs, files in os.walk(
-#         subject_path
+#     if not hasattr(
+#         ds,
+#         "ImageOrientationPatient",
 #     ):
 
-#         for directory in sorted(dirs):
+#         raise RuntimeError(
+#             "ImageOrientationPatient missing."
+#         )
 
-#             if not is_mprage_series(
-#                 directory
-#             ):
-#                 continue
+#     orientation = np.asarray(
+#         ds.ImageOrientationPatient,
+#         dtype=np.float64,
+#     )
+
+#     if orientation.size != 6:
+
+#         raise RuntimeError(
+#             "Invalid ImageOrientationPatient."
+#         )
+
+#     # DICOM:
+#     # first 3 = direction of increasing columns
+#     # second 3 = direction of increasing rows
+
+#     column_direction = normalize_vector(
+#         orientation[:3]
+#     )
+
+#     row_direction = normalize_vector(
+#         orientation[3:]
+#     )
+
+#     slice_direction = normalize_vector(
+#         np.cross(
+#             column_direction,
+#             row_direction,
+#         )
+#     )
+
+#     return (
+#         row_direction,
+#         column_direction,
+#         slice_direction,
+#     )
 
 
-#             series_path = os.path.join(
-#                 current_root,
-#                 directory
+# def get_slice_coordinate(
+#     ds,
+#     slice_direction,
+# ):
+#     """
+#     Scalar spatial coordinate used for slice sorting.
+#     """
+
+#     position = np.asarray(
+#         ds.ImagePositionPatient,
+#         dtype=np.float64,
+#     )
+
+#     return float(
+#         np.dot(
+#             position,
+#             slice_direction,
+#         )
+#     )
+
+
+# def verify_nifti(
+#     path,
+#     expected_shape,
+# ):
+#     """
+#     Verify an existing NIfTI.
+#     """
+
+#     try:
+
+#         image = nib.load(
+#             path
+#         )
+
+#         data = image.get_fdata(
+#             dtype=np.float32
+#         )
+
+#         if image.shape != expected_shape:
+
+#             return False
+
+#         if not np.all(
+#             np.isfinite(data)
+#         ):
+
+#             return False
+
+#         if not np.all(
+#             np.isfinite(
+#                 image.affine
 #             )
+#         ):
 
+#             return False
 
-#             dicom_files = get_dicom_files(
-#                 series_path
+#         voxel_sizes = (
+#             image.header
+#             .get_zooms()[:3]
+#         )
+
+#         if not np.all(
+#             np.isfinite(
+#                 voxel_sizes
 #             )
+#         ):
+
+#             return False
+
+#         return True
+
+#     except Exception:
+
+#         return False
 
 
-#             if not dicom_files:
+# def check_geometry(
+#     datasets,
+# ):
+#     """
+#     Validate common geometry and return
+#     orientation information.
+#     """
 
-#                 continue
+#     if not datasets:
 
-
-#             # ----------------------------------------------------
-#             # Try reading first DICOM
-#             # ----------------------------------------------------
-
-#             try:
-
-#                 ds = read_metadata(
-#                     dicom_files[0]
-#                 )
-
-#             except Exception as e:
-
-#                 print(
-#                     "\nWARNING: Could not read candidate:"
-#                 )
-
-#                 print(
-#                     series_path
-#                 )
-
-#                 print(
-#                     "Reason:",
-#                     e
-#                 )
-
-#                 continue
-
-
-#             # ----------------------------------------------------
-#             # Determine session
-#             # ----------------------------------------------------
-
-#             relative_path = os.path.relpath(
-#                 series_path,
-#                 subject_path
-#             )
-
-#             path_parts = relative_path.split(
-#                 os.sep
-#             )
-
-
-#             session_name = (
-#                 path_parts[0]
-#                 if path_parts
-#                 else "UNKNOWN"
-#             )
-
-
-#             candidate = {
-#                 "subject": subject,
-#                 "session": session_name,
-#                 "series": directory,
-#                 "path": series_path,
-#                 "files": dicom_files,
-#                 "metadata": ds
-#             }
-
-
-#             subject_candidates.append(
-#                 candidate
-#             )
-
-
-#     # ------------------------------------------------------------
-#     # Classify subject
-#     # ------------------------------------------------------------
-
-#     if len(subject_candidates) == 0:
-
-#         subjects_without_mprage.append(
-#             subject
+#         raise RuntimeError(
+#             "No DICOM datasets."
 #         )
 
-#         print(
-#             "\n" + "-" * 80
-#         )
+#     first = datasets[0]
 
-#         print(
-#             "Subject:",
-#             subject
-#         )
-
-#         print(
-#             "MPRAGE candidates: 0"
-#         )
-
-
-#     elif len(subject_candidates) > 1:
-
-#         subjects_with_multiple_mprage.append(
-#             subject
-#         )
-
-#         print(
-#             "\n" + "-" * 80
-#         )
-
-#         print(
-#             "Subject:",
-#             subject
-#         )
-
-#         print(
-#             "MPRAGE candidates:",
-#             len(subject_candidates)
-#         )
-
-#         print(
-#             "STATUS: REVIEW - Multiple MPRAGE candidates found."
-#         )
-
-
-#         for candidate in subject_candidates:
-
-#             print(
-#                 "  Candidate:",
-#                 candidate["session"],
-#                 "->",
-#                 candidate["series"],
-#                 "| Files:",
-#                 len(candidate["files"])
-#             )
-
-
-#     else:
-
-#         candidate = subject_candidates[0]
-
-#         candidates.append(
-#             candidate
-#         )
-
-#         ds = candidate["metadata"]
-
-
-#         print(
-#             "\n" + "-" * 80
-#         )
-
-#         print(
-#             "Subject:",
-#             subject
-#         )
-
-#         print(
-#             "MPRAGE candidates: 1"
-#         )
-
-#         print(
-#             "  Session :",
-#             candidate["session"]
-#         )
-
-#         print(
-#             "  Series  :",
-#             candidate["series"]
-#         )
-
-#         print(
-#             "  Files   :",
-#             len(candidate["files"])
-#         )
-
-#         print(
-#             "  Description:",
-#             getattr(
-#                 ds,
-#                 "SeriesDescription",
-#                 "N/A"
-#             )
-#         )
-
-#         print(
-#             "  Protocol:",
-#             getattr(
-#                 ds,
-#                 "ProtocolName",
-#                 "N/A"
-#             )
-#         )
-
-#         print(
-#             "  Series number:",
-#             getattr(
-#                 ds,
-#                 "SeriesNumber",
-#                 "N/A"
-#             )
-#         )
-
-#         print(
-#             "  Dimensions:",
+#     rows = {
+#         int(
 #             getattr(
 #                 ds,
 #                 "Rows",
-#                 "N/A"
-#             ),
-#             "x",
+#             )
+#         )
+#         for ds in datasets
+#     }
+
+#     columns = {
+#         int(
 #             getattr(
 #                 ds,
 #                 "Columns",
-#                 "N/A"
+#             )
+#         )
+#         for ds in datasets
+#     }
+
+#     if rows != {
+#         EXPECTED_ROWS
+#     }:
+
+#         raise RuntimeError(
+#             f"Invalid Rows values: {rows}"
+#         )
+
+#     if columns != {
+#         EXPECTED_COLUMNS
+#     }:
+
+#         raise RuntimeError(
+#             f"Invalid Columns values: {columns}"
+#         )
+
+#     # --------------------------------------------------------------
+#     # Pixel spacing
+#     # --------------------------------------------------------------
+
+#     spacings = set()
+
+#     for ds in datasets:
+
+#         if not hasattr(
+#             ds,
+#             "PixelSpacing",
+#         ):
+
+#             raise RuntimeError(
+#                 "PixelSpacing missing."
+#             )
+
+#         spacing = ds.PixelSpacing
+
+#         if len(spacing) != 2:
+
+#             raise RuntimeError(
+#                 "Invalid PixelSpacing."
+#             )
+
+#         spacings.add(
+#             (
+#                 round(
+#                     float(spacing[0]),
+#                     6,
+#                 ),
+#                 round(
+#                     float(spacing[1]),
+#                     6,
+#                 ),
 #             )
 #         )
 
+#     if len(spacings) != 1:
 
-# # ================================================================
-# # DISCOVERY SUMMARY
-# # ================================================================
-
-# print("\n" + "=" * 80)
-# print("MPRAGE DISCOVERY SUMMARY")
-# print("=" * 80)
-
-# print(
-#     "Total subjects:",
-#     len(subjects)
-# )
-
-# print(
-#     "Subjects with exactly one MPRAGE candidate:",
-#     len(candidates)
-# )
-
-# print(
-#     "Subjects with multiple MPRAGE candidates:",
-#     len(subjects_with_multiple_mprage)
-# )
-
-# print(
-#     "Subjects without MPRAGE:",
-#     len(subjects_without_mprage)
-# )
-
-
-# if subjects_with_multiple_mprage:
-
-#     print(
-#         "\nSubjects requiring review:"
-#     )
-
-#     for subject in subjects_with_multiple_mprage:
-
-#         print(
-#             "  ",
-#             subject
+#         raise RuntimeError(
+#             "Inconsistent PixelSpacing."
 #         )
 
-
-# if subjects_without_mprage:
-
-#     print(
-#         "\nSubjects without MPRAGE:"
+#     spacing = next(
+#         iter(spacings)
 #     )
 
-#     for subject in subjects_without_mprage:
+#     if not np.allclose(
+#         spacing,
+#         (1.0, 1.0),
+#         atol=GEOMETRY_TOLERANCE,
+#     ):
 
-#         print(
-#             "  ",
-#             subject
+#         raise RuntimeError(
+#             f"Expected 1x1 mm spacing, found {spacing}."
 #         )
 
+#     # --------------------------------------------------------------
+#     # Slice thickness
+#     # --------------------------------------------------------------
 
-# # ================================================================
-# # CONVERSION COUNTERS
-# # ================================================================
+#     thicknesses = set()
+
+#     for ds in datasets:
+
+#         if not hasattr(
+#             ds,
+#             "SliceThickness",
+#         ):
+
+#             raise RuntimeError(
+#                 "SliceThickness missing."
+#             )
+
+#         thicknesses.add(
+#             round(
+#                 float(
+#                     ds.SliceThickness
+#                 ),
+#                 6,
+#             )
+#         )
+
+#     if len(thicknesses) != 1:
+
+#         raise RuntimeError(
+#             "Inconsistent SliceThickness."
+#         )
+
+#     thickness = next(
+#         iter(thicknesses)
+#     )
+
+#     if not np.isclose(
+#         thickness,
+#         1.0,
+#         atol=GEOMETRY_TOLERANCE,
+#     ):
+
+#         raise RuntimeError(
+#             f"Expected 1 mm slice thickness, "
+#             f"found {thickness}."
+#         )
+
+#     # --------------------------------------------------------------
+#     # Orientation consistency
+#     # --------------------------------------------------------------
+
+#     orientations = set()
+
+#     for ds in datasets:
+
+#         if not hasattr(
+#             ds,
+#             "ImageOrientationPatient",
+#         ):
+
+#             raise RuntimeError(
+#                 "ImageOrientationPatient missing."
+#             )
+
+#         orientation = tuple(
+#             round(
+#                 float(x),
+#                 6,
+#             )
+#             for x in ds.ImageOrientationPatient
+#         )
+
+#         orientations.add(
+#             orientation
+#         )
+
+#     if len(orientations) != 1:
+
+#         raise RuntimeError(
+#             "Inconsistent ImageOrientationPatient."
+#         )
+
+#     row_direction, column_direction, slice_direction = (
+#         get_orientation(first)
+#     )
+
+#     return (
+#         row_direction,
+#         column_direction,
+#         slice_direction,
+#         spacing,
+#         thickness,
+#     )
+
+
+# def calculate_slice_spacing(
+#     datasets,
+#     slice_direction,
+# ):
+#     """
+#     Calculate and validate inter-slice spacing.
+#     """
+
+#     coordinates = np.asarray(
+#         [
+#             get_slice_coordinate(
+#                 ds,
+#                 slice_direction,
+#             )
+#             for ds in datasets
+#         ],
+#         dtype=np.float64,
+#     )
+
+#     coordinates = np.sort(
+#         coordinates
+#     )
+
+#     differences = np.diff(
+#         coordinates
+#     )
+
+#     if len(differences) == 0:
+
+#         raise RuntimeError(
+#             "Unable to calculate slice spacing."
+#         )
+
+#     spacing = float(
+#         np.median(
+#             np.abs(
+#                 differences
+#             )
+#         )
+#     )
+
+#     deviation = float(
+#         np.max(
+#             np.abs(
+#                 np.abs(
+#                     differences
+#                 )
+#                 - spacing
+#             )
+#         )
+#     )
+
+#     if spacing <= 0:
+
+#         raise RuntimeError(
+#             "Invalid slice spacing."
+#         )
+
+#     if deviation > SLICE_SPACING_TOLERANCE:
+
+#         raise RuntimeError(
+#             f"Inconsistent slice spacing. "
+#             f"Median={spacing:.4f} mm, "
+#             f"max deviation={deviation:.4f} mm."
+#         )
+
+#     return spacing
+
+
+# def build_ras_affine(
+#     first_ds,
+#     row_direction,
+#     column_direction,
+#     slice_direction,
+#     row_spacing,
+#     column_spacing,
+#     slice_spacing,
+# ):
+#     """
+#     Construct DICOM LPS -> NIfTI RAS affine.
+
+#     Numpy volume axes:
+#         axis 0 = rows
+#         axis 1 = columns
+#         axis 2 = slices
+#     """
+
+#     position = np.asarray(
+#         first_ds.ImagePositionPatient,
+#         dtype=np.float64,
+#     )
+
+#     lps_affine = np.eye(
+#         4,
+#         dtype=np.float64,
+#     )
+
+#     lps_affine[:3, 0] = (
+#         row_direction
+#         * row_spacing
+#     )
+
+#     lps_affine[:3, 1] = (
+#         column_direction
+#         * column_spacing
+#     )
+
+#     lps_affine[:3, 2] = (
+#         slice_direction
+#         * slice_spacing
+#     )
+
+#     lps_affine[:3, 3] = (
+#         position
+#     )
+
+#     # DICOM LPS -> NIfTI RAS
+
+#     lps_to_ras = np.diag(
+#         [
+#             -1.0,
+#             -1.0,
+#              1.0,
+#              1.0,
+#         ]
+#     )
+
+#     ras_affine = (
+#         lps_to_ras
+#         @
+#         lps_affine
+#     )
+
+#     if not np.all(
+#         np.isfinite(
+#             ras_affine
+#         )
+#     ):
+
+#         raise RuntimeError(
+#             "Generated affine contains NaN/Inf."
+#         )
+
+#     return ras_affine
+
+
+# def create_volume(
+#     datasets,
+#     slice_direction,
+# ):
+#     """
+#     Sort DICOM slices spatially and create
+#     one 3-D volume.
+#     """
+
+#     ordered = sorted(
+#         datasets,
+#         key=lambda ds:
+#             get_slice_coordinate(
+#                 ds,
+#                 slice_direction,
+#             ),
+#     )
+
+#     positions = [
+#         np.asarray(
+#             ds.ImagePositionPatient,
+#             dtype=np.float64,
+#         )
+#         for ds in ordered
+#     ]
+
+#     rounded_positions = {
+#         tuple(
+#             np.round(
+#                 position,
+#                 5,
+#             )
+#         )
+#         for position in positions
+#     }
+
+#     if len(rounded_positions) != len(
+#         ordered
+#     ):
+
+#         raise RuntimeError(
+#             "Duplicate slice positions detected."
+#         )
+
+#     spacing = calculate_slice_spacing(
+#         ordered,
+#         slice_direction,
+#     )
+
+#     slices = []
+
+#     for index, ds in enumerate(
+#         ordered,
+#         start=1,
+#     ):
+
+#         try:
+
+#             pixels = ds.pixel_array
+
+#         except Exception as e:
+
+#             raise RuntimeError(
+#                 f"Pixel data failed at slice "
+#                 f"{index}: {e}"
+#             )
+
+#         if pixels.shape != (
+#             EXPECTED_ROWS,
+#             EXPECTED_COLUMNS,
+#         ):
+
+#             raise RuntimeError(
+#                 f"Unexpected pixel shape at "
+#                 f"slice {index}: {pixels.shape}"
+#             )
+
+#         slope = float(
+#             getattr(
+#                 ds,
+#                 "RescaleSlope",
+#                 1.0,
+#             )
+#         )
+
+#         intercept = float(
+#             getattr(
+#                 ds,
+#                 "RescaleIntercept",
+#                 0.0,
+#             )
+#         )
+
+#         pixels = (
+#             pixels.astype(
+#                 np.float32
+#             )
+#             * slope
+#             + intercept
+#         )
+
+#         if not np.all(
+#             np.isfinite(
+#                 pixels
+#             )
+#         ):
+
+#             raise RuntimeError(
+#                 f"NaN/Inf detected at slice {index}."
+#             )
+
+#         slices.append(
+#             pixels
+#         )
+
+#     volume = np.stack(
+#         slices,
+#         axis=2,
+#     )
+
+#     if volume.shape != (
+#         EXPECTED_ROWS,
+#         EXPECTED_COLUMNS,
+#         EXPECTED_SLICES,
+#     ):
+
+#         raise RuntimeError(
+#             f"Unexpected volume shape: "
+#             f"{volume.shape}"
+#         )
+
+#     return (
+#         volume,
+#         ordered,
+#         spacing,
+#     )
+
+
+# def save_and_verify(
+#     volume,
+#     affine,
+#     output_path,
+#     description,
+# ):
+#     """
+#     Save NIfTI and verify after reload.
+#     """
+
+#     image = nib.Nifti1Image(
+#         volume,
+#         affine,
+#     )
+
+#     image.header.set_xyzt_units(
+#         "mm"
+#     )
+
+#     image.header["descrip"] = (
+#         description
+#     )
+
+#     nib.save(
+#         image,
+#         output_path,
+#     )
+
+#     if not verify_nifti(
+#         output_path,
+#         volume.shape,
+#     ):
+
+#         raise RuntimeError(
+#             f"Saved NIfTI failed verification: "
+#             f"{output_path}"
+#         )
+
+#     check = nib.load(
+#         output_path
+#     )
+
+#     voxel_sizes = (
+#         check.header
+#         .get_zooms()[:3]
+#     )
+
+#     if not np.all(
+#         np.isfinite(
+#             voxel_sizes
+#         )
+#     ):
+
+#         raise RuntimeError(
+#             "Saved NIfTI has invalid voxel sizes."
+#         )
+
+#     print(
+#         "Saved NIfTI verification: PASS"
+#     )
+
+#     print(
+#         "  Shape:",
+#         check.shape,
+#     )
+
+#     print(
+#         "  Voxel size:",
+#         voxel_sizes,
+#     )
+
+
+# # ======================================================================
+# # PROCESSING COUNTERS
+# # ======================================================================
 
 # successful_subjects = []
 # skipped_subjects = []
 # failed_subjects = []
-# review_subjects = []
 
-# total_echo_volumes = 0
-
-
-# # Subjects with multiple candidates are intentionally skipped.
-# for subject in subjects_with_multiple_mprage:
-
-#     review_subjects.append(
-#         subject
-#     )
+# total_outputs = 0
+# total_5echo_outputs = 0
+# total_rms_outputs = 0
 
 
-# # ================================================================
-# # PROCESS EACH UNIQUE MPRAGE CANDIDATE
-# # ================================================================
+# # ======================================================================
+# # PROCESS SUBJECTS
+# # ======================================================================
 
 # print("\n" + "=" * 80)
-# print("STARTING MPRAGE 5-ECHO CONVERSION")
+# print("STARTING CONVERSION")
 # print("=" * 80)
 
 
-# for candidate in candidates:
+# for row in selected_rows:
 
-#     subject = candidate["subject"]
-#     session = candidate["session"]
-#     series = candidate["series"]
-#     series_path = candidate["path"]
+#     subject = row[
+#         "subject"
+#     ].strip()
 
-#     dicom_files = candidate["files"]
+#     session = row[
+#         "session"
+#     ].strip()
 
+#     series = row[
+#         "series"
+#     ].strip()
+
+#     acquisition_type = (
+#         row[
+#             "acquisition_type"
+#         ]
+#         .strip()
+#         .upper()
+#     )
+
+#     series_path = os.path.abspath(
+#         row[
+#             "series_path"
+#         ].strip()
+#     )
 
 #     print("\n" + "=" * 80)
-#     print(
-#         "SUBJECT:",
-#         subject
-#     )
-#     print(
-#         "SESSION:",
-#         session
-#     )
-#     print(
-#         "SERIES:",
-#         series
-#     )
+#     print(f"SUBJECT : {subject}")
+#     print(f"SESSION : {session}")
+#     print(f"TYPE    : {acquisition_type}")
+#     print(f"SERIES  : {series}")
 #     print("=" * 80)
 
+#     if acquisition_type not in {
+#         "5ECHO",
+#         "RMS",
+#     }:
 
-#     print(
-#         "DICOM directory:"
-#     )
+#         print(
+#             "ERROR: Unsupported acquisition type:",
+#             acquisition_type,
+#         )
 
-#     print(
+#         failed_subjects.append(
+#             subject
+#         )
+
+#         continue
+
+#     if not os.path.isdir(
+#         series_path
+#     ):
+
+#         print(
+#             "ERROR: Selected DICOM directory does not exist."
+#         )
+
+#         failed_subjects.append(
+#             subject
+#         )
+
+#         continue
+
+#     dicom_files = get_dicom_files(
 #         series_path
 #     )
 
 #     print(
-#         "\nDICOM files:",
-#         len(dicom_files)
+#         "\nDICOM files found:",
+#         len(dicom_files),
 #     )
 
-
-#     # ============================================================
-#     # CHECK EXISTING OUTPUTS FIRST
-#     # ============================================================
-
-#     expected_output_pattern = os.path.join(
-#         OUTPUT_ROOT,
-#         f"{subject}_echo*.nii.gz"
+#     expected_files = (
+#         EXPECTED_5ECHO_FILES
+#         if acquisition_type == "5ECHO"
+#         else EXPECTED_RMS_FILES
 #     )
 
-#     existing_outputs = sorted(
-#         glob.glob(
-#             expected_output_pattern
-#         )
-#     )
-
-
-#     if len(existing_outputs) == 5:
+#     if len(dicom_files) != expected_files:
 
 #         print(
-#             "\nFive output NIfTI files already exist."
+#             "ERROR: Expected",
+#             expected_files,
+#             "files but found",
+#             len(dicom_files),
 #         )
 
-#         print(
-#             "Existing files will NOT be overwritten."
+#         failed_subjects.append(
+#             subject
 #         )
 
+#         continue
 
-#         valid_existing = True
+#     # ==================================================================
+#     # DETERMINE EXPECTED OUTPUTS
+#     # ==================================================================
 
+#     if acquisition_type == "5ECHO":
 
-#         for path in existing_outputs:
+#         expected_outputs = [
+#             os.path.join(
+#                 OUTPUT_ROOT,
+#                 f"{subject}_echo{echo}.nii.gz",
+#             )
+#             for echo in range(
+#                 1,
+#                 6,
+#             )
+#         ]
 
-#             try:
+#     else:
 
-#                 img = nib.load(
-#                     path
-#                 )
+#         expected_outputs = [
+#             os.path.join(
+#                 OUTPUT_ROOT,
+#                 f"{subject}_rms.nii.gz",
+#             )
+#         ]
 
-#                 if img.shape != (
-#                     256,
-#                     256,
-#                     192
-#                 ):
+#     # ==================================================================
+#     # EXISTING OUTPUT CHECK
+#     # ==================================================================
 
-#                     valid_existing = False
+#     if all(
+#         os.path.exists(path)
+#         for path in expected_outputs
+#     ):
 
-#                     print(
-#                         "Invalid existing output:",
-#                         os.path.basename(path)
-#                     )
+#         expected_shape = (
+#             EXPECTED_ROWS,
+#             EXPECTED_COLUMNS,
+#             EXPECTED_SLICES,
+#         )
 
-#                     break
-
-
-#                 data = img.get_fdata(
-#                     dtype=np.float32
-#                 )
-
-
-#                 if not np.all(
-#                     np.isfinite(data)
-#                 ):
-
-#                     valid_existing = False
-
-#                     print(
-#                         "Existing output contains "
-#                         "NaN/Inf:",
-#                         os.path.basename(path)
-#                     )
-
-#                     break
-
-
-#             except Exception:
-
-#                 valid_existing = False
-
-#                 break
-
-
-#         if valid_existing:
+#         if all(
+#             verify_nifti(
+#                 path,
+#                 expected_shape,
+#             )
+#             for path in expected_outputs
+#         ):
 
 #             print(
-#                 "Existing outputs verified."
+#                 "\nExisting outputs verified: PASS"
 #             )
 
 #             print(
@@ -1940,52 +3480,303 @@
 #                 subject
 #             )
 
-#             total_echo_volumes += 5
+#             total_outputs += len(
+#                 expected_outputs
+#             )
+
+#             if acquisition_type == "5ECHO":
+
+#                 total_5echo_outputs += 5
+
+#             else:
+
+#                 total_rms_outputs += 1
 
 #             continue
 
+#         print(
+#             "\nExisting output(s) invalid."
+#         )
 
-#     # ============================================================
-#     # READ ALL DICOM METADATA + PIXELS
-#     # ============================================================
+#         print(
+#             "They will be regenerated."
+#         )
+
+#     # ==================================================================
+#     # READ DICOM
+#     # ==================================================================
 
 #     print(
 #         "\nReading DICOM files..."
 #     )
 
-
 #     datasets = []
 
+#     try:
 
-#     for index, path in enumerate(
-#         dicom_files,
-#         start=1
-#     ):
+#         for index, path in enumerate(
+#             dicom_files,
+#             start=1,
+#         ):
 
-#         try:
-
-#             ds = pydicom.dcmread(
-#                 path,
-#                 stop_before_pixels=False
+#             ds = read_dicom(
+#                 path
 #             )
 
 #             datasets.append(
 #                 ds
 #             )
 
+#             if index % 100 == 0:
+
+#                 print(
+#                     f"  Read {index}/{len(dicom_files)}..."
+#                 )
+
+#     except Exception as e:
+
+#         print(
+#             "ERROR reading DICOM:",
+#             e,
+#         )
+
+#         failed_subjects.append(
+#             subject
+#         )
+
+#         continue
+
+#     print(
+#         "All DICOM files loaded successfully."
+#     )
+
+#     # ==================================================================
+#     # BASIC GEOMETRY
+#     # ==================================================================
+
+#     try:
+
+#         (
+#             row_direction,
+#             column_direction,
+#             slice_direction,
+#             pixel_spacing,
+#             slice_thickness,
+#         ) = check_geometry(
+#             datasets
+#         )
+
+#     except Exception as e:
+
+#         print(
+#             "ERROR in geometry validation:",
+#             e,
+#         )
+
+#         failed_subjects.append(
+#             subject
+#         )
+
+#         continue
+
+#     print(
+#         "\nGeometry verification: PASS"
+#     )
+
+#     print(
+#         "  Matrix:",
+#         EXPECTED_ROWS,
+#         "x",
+#         EXPECTED_COLUMNS,
+#     )
+
+#     print(
+#         "  Pixel spacing:",
+#         pixel_spacing,
+#         "mm",
+#     )
+
+#     print(
+#         "  Slice thickness:",
+#         slice_thickness,
+#         "mm",
+#     )
+
+#     # ==================================================================
+#     # PROCESS RMS
+#     # ==================================================================
+
+#     if acquisition_type == "RMS":
+
+#         print(
+#             "\n" + "-" * 70
+#         )
+
+#         print(
+#             "RMS CONVERSION"
+#         )
+
+#         print(
+#             "-" * 70
+#         )
+
+#         try:
+
+#             echo_numbers = {
+#                 int(
+#                     getattr(
+#                         ds,
+#                         "EchoNumbers",
+#                     )
+#                 )
+#                 for ds in datasets
+#             }
+
+#             if echo_numbers != {1}:
+
+#                 raise RuntimeError(
+#                     f"RMS expected EchoNumber=1, "
+#                     f"found {echo_numbers}"
+#                 )
+
+#             echo_times = [
+#                 float(
+#                     getattr(
+#                         ds,
+#                         "EchoTime",
+#                     )
+#                 )
+#                 for ds in datasets
+#             ]
+
+#             if not np.allclose(
+#                 echo_times,
+#                 1.64,
+#                 atol=0.15,
+#             ):
+
+#                 raise RuntimeError(
+#                     "RMS EchoTime is not approximately 1.64 ms."
+#                 )
+
+#             # ----------------------------------------------------------
+#             # Create volume
+#             # ----------------------------------------------------------
+
+#             (
+#                 volume,
+#                 ordered,
+#                 slice_spacing,
+#             ) = create_volume(
+#                 datasets,
+#                 slice_direction,
+#             )
+
+#             print(
+#                 "Volume shape:",
+#                 volume.shape,
+#             )
+
+#             print(
+#                 "Slice spacing:",
+#                 slice_spacing,
+#                 "mm",
+#             )
+
+#             print(
+#                 "Intensity min:",
+#                 float(volume.min()),
+#             )
+
+#             print(
+#                 "Intensity max:",
+#                 float(volume.max()),
+#             )
+
+#             print(
+#                 "Intensity mean:",
+#                 float(volume.mean()),
+#             )
+
+#             print(
+#                 "Intensity std:",
+#                 float(volume.std()),
+#             )
+
+#             # ----------------------------------------------------------
+#             # Affine
+#             # ----------------------------------------------------------
+
+#             affine = build_ras_affine(
+#                 ordered[0],
+#                 row_direction,
+#                 column_direction,
+#                 slice_direction,
+#                 pixel_spacing[0],
+#                 pixel_spacing[1],
+#                 slice_spacing,
+#             )
+
+#             output_path = expected_outputs[0]
+
+#             # ----------------------------------------------------------
+#             # Remove invalid existing output
+#             # ----------------------------------------------------------
+
+#             if os.path.exists(
+#                 output_path
+#             ):
+
+#                 if not verify_nifti(
+#                     output_path,
+#                     volume.shape,
+#                 ):
+
+#                     os.remove(
+#                         output_path
+#                     )
+
+#             # ----------------------------------------------------------
+#             # Save
+#             # ----------------------------------------------------------
+
+#             print(
+#                 "\nSaving:",
+#                 output_path,
+#             )
+
+#             save_and_verify(
+#                 volume,
+#                 affine,
+#                 output_path,
+#                 (
+#                     f"COBRE RMS MPRAGE "
+#                     f"Subject={subject} "
+#                     f"Session={session} "
+#                     f"TE=1.64ms"
+#                 ),
+#             )
+
+#             print(
+#                 "\nRMS conversion: PASS"
+#             )
+
+#             successful_subjects.append(
+#                 subject
+#             )
+
+#             total_outputs += 1
+#             total_rms_outputs += 1
+
+#             continue
 
 #         except Exception as e:
 
 #             print(
-#                 "\nERROR reading DICOM:"
+#                 "\nRMS conversion FAILED:"
 #             )
 
 #             print(
-#                 path
-#             )
-
-#             print(
-#                 "Reason:",
 #                 e
 #             )
 
@@ -1993,433 +3784,62 @@
 #                 subject
 #             )
 
-#             datasets = []
+#             continue
 
-#             break
-
-
-#         if index % 100 == 0:
-
-#             print(
-#                 f"  Read {index}/{len(dicom_files)} files..."
-#             )
-
-
-#     if not datasets:
-
-#         continue
-
-
-#     print(
-#         "All DICOM files loaded successfully."
-#     )
-
-
-#     # ============================================================
-#     # BASIC DICOM VERIFICATION
-#     # ============================================================
+#     # ==================================================================
+#     # PROCESS 5-ECHO
+#     # ==================================================================
 
 #     print(
 #         "\n" + "-" * 70
 #     )
 
 #     print(
-#         "DICOM SERIES VERIFICATION"
+#         "5-ECHO CONVERSION"
 #     )
 
 #     print(
 #         "-" * 70
 #     )
 
-
-#     series_uids = {
-#         str(
-#             getattr(
-#                 ds,
-#                 "SeriesInstanceUID",
-#                 ""
-#             )
-#         )
-#         for ds in datasets
-#     }
-
-
-#     study_uids = {
-#         str(
-#             getattr(
-#                 ds,
-#                 "StudyInstanceUID",
-#                 ""
-#             )
-#         )
-#         for ds in datasets
-#     }
-
-
-#     print(
-#         "Unique SeriesInstanceUID:",
-#         len(series_uids)
-#     )
-
-#     print(
-#         "Unique StudyInstanceUID :",
-#         len(study_uids)
-#     )
-
-
-#     if len(series_uids) != 1:
-
-#         print(
-#             "ERROR: Multiple SeriesInstanceUID values."
-#         )
-
-#         failed_subjects.append(
-#             subject
-#         )
-
-#         continue
-
-
-#     if len(study_uids) != 1:
-
-#         print(
-#             "ERROR: Multiple StudyInstanceUID values."
-#         )
-
-#         failed_subjects.append(
-#             subject
-#         )
-
-#         continue
-
-
-#     # ============================================================
-#     # IMAGE MATRIX VERIFICATION
-#     # ============================================================
-
-#     rows_values = {
-#         int(
-#             getattr(
-#                 ds,
-#                 "Rows"
-#             )
-#         )
-#         for ds in datasets
-#     }
-
-
-#     columns_values = {
-#         int(
-#             getattr(
-#                 ds,
-#                 "Columns"
-#             )
-#         )
-#         for ds in datasets
-#     }
-
-
-#     print(
-#         "\nRows values:",
-#         rows_values
-#     )
-
-#     print(
-#         "Columns values:",
-#         columns_values
-#     )
-
-
-#     if len(rows_values) != 1:
-
-#         print(
-#             "ERROR: Inconsistent Rows values."
-#         )
-
-#         failed_subjects.append(
-#             subject
-#         )
-
-#         continue
-
-
-#     if len(columns_values) != 1:
-
-#         print(
-#             "ERROR: Inconsistent Columns values."
-#         )
-
-#         failed_subjects.append(
-#             subject
-#         )
-
-#         continue
-
-
-#     rows = next(
-#         iter(rows_values)
-#     )
-
-#     columns = next(
-#         iter(columns_values)
-#     )
-
-
-#     print(
-#         "Image matrix:",
-#         rows,
-#         "x",
-#         columns
-#     )
-
-
-#     # ============================================================
-#     # IMAGE ORIENTATION
-#     # ============================================================
-
-#     first = datasets[0]
-
-
-#     if not hasattr(
-#         first,
-#         "ImageOrientationPatient"
-#     ):
-
-#         print(
-#             "ERROR: ImageOrientationPatient missing."
-#         )
-
-#         failed_subjects.append(
-#             subject
-#         )
-
-#         continue
-
-
-#     orientation = np.asarray(
-#         first.ImageOrientationPatient,
-#         dtype=np.float64
-#     )
-
-
-#     if orientation.size != 6:
-
-#         print(
-#             "ERROR: Invalid ImageOrientationPatient."
-#         )
-
-#         failed_subjects.append(
-#             subject
-#         )
-
-#         continue
-
-
-#     # DICOM:
-#     #
-#     # First vector  = direction of increasing columns
-#     # Second vector = direction of increasing rows
-#     #
-#     # Pixel array:
-#     # axis 0 = rows
-#     # axis 1 = columns
-#     #
-#     # Therefore:
-#     # volume axis 0 uses row direction
-#     # volume axis 1 uses column direction
-
-#     column_direction = normalize_vector(
-#         orientation[:3]
-#     )
-
-#     row_direction = normalize_vector(
-#         orientation[3:]
-#     )
-
-
-#     # Slice direction
-#     slice_direction = normalize_vector(
-#         np.cross(
-#             column_direction,
-#             row_direction
-#         )
-#     )
-
-
-#     print(
-#         "\nDICOM column direction:",
-#         column_direction
-#     )
-
-#     print(
-#         "DICOM row direction   :",
-#         row_direction
-#     )
-
-#     print(
-#         "Slice direction       :",
-#         slice_direction
-#     )
-
-
-#     # ============================================================
-#     # PIXEL SPACING
-#     # ============================================================
-
-#     if not hasattr(
-#         first,
-#         "PixelSpacing"
-#     ):
-
-#         print(
-#             "ERROR: PixelSpacing missing."
-#         )
-
-#         failed_subjects.append(
-#             subject
-#         )
-
-#         continue
-
-
-#     pixel_spacing = np.asarray(
-#         first.PixelSpacing,
-#         dtype=np.float64
-#     )
-
-
-#     if pixel_spacing.size != 2:
-
-#         print(
-#             "ERROR: Invalid PixelSpacing."
-#         )
-
-#         failed_subjects.append(
-#             subject
-#         )
-
-#         continue
-
-
-#     row_spacing = float(
-#         pixel_spacing[0]
-#     )
-
-#     column_spacing = float(
-#         pixel_spacing[1]
-#     )
-
-
-#     print(
-#         "\nPixel spacing:"
-#     )
-
-#     print(
-#         "  Row spacing   :",
-#         row_spacing,
-#         "mm"
-#     )
-
-#     print(
-#         "  Column spacing:",
-#         column_spacing,
-#         "mm"
-#     )
-
-
-#     # ============================================================
-#     # GROUP BY ECHO
-#     # ============================================================
-
-#     print(
-#         "\n" + "-" * 70
-#     )
-
-#     print(
-#         "GROUPING DICOM FILES BY ECHO"
-#     )
-
-#     print(
-#         "-" * 70
-#     )
-
-
-#     echo_groups = collections.defaultdict(
+#     # --------------------------------------------------------------
+#     # Group by echo
+#     # --------------------------------------------------------------
+
+#     echo_groups = defaultdict(
 #         list
 #     )
 
+#     try:
 
-#     for ds in datasets:
+#         for ds in datasets:
 
-#         if not hasattr(
-#             ds,
-#             "EchoNumbers"
-#         ):
-
-#             print(
-#                 "ERROR: EchoNumbers missing."
+#             echo = int(
+#                 getattr(
+#                     ds,
+#                     "EchoNumbers",
+#                 )
 #             )
 
-#             failed_subjects.append(
-#                 subject
+#             if echo not in (
+#                 EXPECTED_ECHO_NUMBERS
+#             ):
+
+#                 raise RuntimeError(
+#                     f"Unexpected EchoNumber: {echo}"
+#                 )
+
+#             echo_groups[
+#                 echo
+#             ].append(
+#                 ds
 #             )
 
-#             echo_groups = None
-
-#             break
-
-
-#         echo_number = str(
-#             ds.EchoNumbers
-#         )
-
-
-#         echo_groups[
-#             echo_number
-#         ].append(
-#             ds
-#         )
-
-
-#     if echo_groups is None:
-
-#         continue
-
-
-#     echo_summary = {
-#         key: len(value)
-#         for key, value in sorted(
-#             echo_groups.items(),
-#             key=lambda x: int(x[0])
-#         )
-#     }
-
-
-#     print(
-#         "Echo groups:",
-#         echo_summary
-#     )
-
-
-#     # ============================================================
-#     # DETERMINE ECHO COUNT
-#     # ============================================================
-
-#     echo_numbers = sorted(
-#         echo_groups.keys(),
-#         key=lambda x: int(x)
-#     )
-
-
-#     if len(echo_numbers) != 5:
+#     except Exception as e:
 
 #         print(
-#             "\nERROR: Expected exactly 5 echoes."
-#         )
-
-#         print(
-#             "Detected echoes:",
-#             echo_numbers
+#             "ERROR grouping echoes:",
+#             e,
 #         )
 
 #         failed_subjects.append(
@@ -2428,23 +3848,12 @@
 
 #         continue
 
-
-#     # Require echo numbers 1-5.
-#     if set(echo_numbers) != {
-#         "1",
-#         "2",
-#         "3",
-#         "4",
-#         "5"
-#     }:
+#     if set(
+#         echo_groups.keys()
+#     ) != EXPECTED_ECHO_NUMBERS:
 
 #         print(
-#             "\nERROR: Echo numbers are not exactly 1-5."
-#         )
-
-#         print(
-#             "Detected:",
-#             echo_numbers
+#             "ERROR: Echo numbers are not exactly 1-5."
 #         )
 
 #         failed_subjects.append(
@@ -2453,203 +3862,140 @@
 
 #         continue
 
-
-#     # ============================================================
-#     # VERIFY SAME NUMBER OF SLICES PER ECHO
-#     # ============================================================
-
-#     echo_slice_counts = {
-#         echo: len(
-#             echo_groups[echo]
-#         )
-#         for echo in echo_numbers
-#     }
-
-
-#     print(
-#         "\nSlices per echo:",
-#         echo_slice_counts
-#     )
-
-
-#     slice_counts = set(
-#         echo_slice_counts.values()
-#     )
-
-
-#     if len(slice_counts) != 1:
-
-#         print(
-#             "ERROR: Echoes do not contain the same "
-#             "number of slices."
-#         )
-
-#         failed_subjects.append(
-#             subject
-#         )
-
-#         continue
-
-
-#     slices_per_echo = next(
-#         iter(slice_counts)
-#     )
-
-
-#     if slices_per_echo < 2:
-
-#         print(
-#             "ERROR: Too few slices detected."
-#         )
-
-#         failed_subjects.append(
-#             subject
-#         )
-
-#         continue
-
-
-#     total_expected_files = (
-#         slices_per_echo * 5
-#     )
-
-
-#     if len(datasets) != total_expected_files:
-
-#         print(
-#             "ERROR: Total DICOM count does not match "
-#             "echo count × slices."
-#         )
-
-#         failed_subjects.append(
-#             subject
-#         )
-
-#         continue
-
-
-#     print(
-#         "\nDetected acquisition:"
-#     )
-
-#     print(
-#         "  Echoes:",
-#         len(echo_numbers)
-#     )
-
-#     print(
-#         "  Slices per echo:",
-#         slices_per_echo
-#     )
-
-#     print(
-#         "  Total DICOM images:",
-#         len(datasets)
-#     )
-
-
-#     # ============================================================
-#     # VERIFY ECHO TIMES
-#     # ============================================================
-
-#     print(
-#         "\n" + "-" * 70
-#     )
-
-#     print(
-#         "ECHO TIME VERIFICATION"
-#     )
-
-#     print(
-#         "-" * 70
-#     )
-
+#     # --------------------------------------------------------------
+#     # Validate each echo
+#     # --------------------------------------------------------------
 
 #     echo_times = {}
 
+#     echo_validation_failed = False
 
-#     for echo_number in echo_numbers:
+#     for echo in sorted(
+#         EXPECTED_ECHO_NUMBERS
+#     ):
 
 #         group = echo_groups[
-#             echo_number
+#             echo
 #         ]
 
-
-#         values = sorted(
-#             {
-#                 round(
-#                     safe_float(
-#                         ds.EchoTime
-#                     ),
-#                     5
-#                 )
-#                 for ds in group
-#                 if hasattr(
-#                     ds,
-#                     "EchoTime"
-#                 )
-#             }
-#         )
-
-
-#         if len(values) != 1:
+#         if len(group) != EXPECTED_SLICES:
 
 #             print(
-#                 f"ERROR: Echo {echo_number} "
-#                 "does not have one consistent EchoTime."
+#                 f"ERROR: Echo {echo} contains "
+#                 f"{len(group)} slices."
 #             )
 
-#             print(
-#                 "Values:",
-#                 values
-#             )
-
-#             failed_subjects.append(
-#                 subject
-#             )
-
-#             echo_times = None
+#             echo_validation_failed = True
 
 #             break
 
+#         values = []
 
-#         echo_times[
-#             echo_number
-#         ] = values[0]
+#         for ds in group:
 
+#             try:
 
-#         print(
-#             f"Echo {echo_number}: "
-#             f"TE={values[0]} ms | "
-#             f"Slices={len(group)}"
+#                 values.append(
+#                     float(
+#                         ds.EchoTime
+#                     )
+#                 )
+
+#             except Exception:
+
+#                 print(
+#                     f"ERROR: Echo {echo} "
+#                     "has invalid EchoTime."
+#                 )
+
+#                 echo_validation_failed = True
+
+#                 break
+
+#         if echo_validation_failed:
+
+#             break
+
+#         te = float(
+#             np.median(
+#                 values
+#             )
 #         )
 
+#         expected_te = (
+#             EXPECTED_ECHO_TIMES[
+#                 echo
+#             ]
+#         )
 
-#     if echo_times is None:
+#         if not np.allclose(
+#             values,
+#             te,
+#             atol=0.15,
+#         ):
+
+#             print(
+#                 f"ERROR: Echo {echo} "
+#                 "has inconsistent TE."
+#             )
+
+#             echo_validation_failed = True
+
+#             break
+
+#         if abs(
+#             te
+#             - expected_te
+#         ) > 0.15:
+
+#             print(
+#                 f"ERROR: Echo {echo} "
+#                 f"TE={te:.3f} ms; "
+#                 f"expected {expected_te:.3f} ms."
+#             )
+
+#             echo_validation_failed = True
+
+#             break
+
+#         echo_times[
+#             echo
+#         ] = te
+
+#         print(
+#             f"Echo {echo}: "
+#             f"{len(group)} slices, "
+#             f"TE={te:.3f} ms"
+#         )
+
+#     if echo_validation_failed:
+
+#         failed_subjects.append(
+#             subject
+#         )
 
 #         continue
 
+#     # --------------------------------------------------------------
+#     # TE ordering
+#     # --------------------------------------------------------------
 
-#     # ------------------------------------------------------------
-#     # Verify echo times are strictly increasing
-#     # ------------------------------------------------------------
-
-#     te_values = [
+#     tes = [
 #         echo_times[echo]
-#         for echo in echo_numbers
+#         for echo in sorted(
+#             EXPECTED_ECHO_NUMBERS
+#         )
 #     ]
 
-
 #     if not all(
-#         te_values[index] <
-#         te_values[index + 1]
-#         for index in range(
-#             len(te_values) - 1
+#         tes[i] < tes[i + 1]
+#         for i in range(
+#             len(tes) - 1
 #         )
 #     ):
 
 #         print(
-#             "ERROR: Echo times are not strictly increasing."
+#             "ERROR: Echo times are not increasing."
 #         )
 
 #         failed_subjects.append(
@@ -2658,979 +4004,187 @@
 
 #         continue
 
+#     # --------------------------------------------------------------
+#     # Reference geometry = Echo 1
+#     # --------------------------------------------------------------
 
-#     print(
-#         "Echo times verified."
-#     )
+#     try:
 
+#         (
+#             reference_volume,
+#             reference_ordered,
+#             reference_spacing,
+#         ) = create_volume(
+#             echo_groups[1],
+#             slice_direction,
+#         )
 
-#     # ============================================================
-#     # VERIFY ORIENTATION/SPACING ACROSS ALL ECHOES
-#     # ============================================================
+#     except Exception as e:
 
-#     print(
-#         "\n" + "-" * 70
-#     )
+#         print(
+#             "ERROR processing Echo 1:",
+#             e,
+#         )
 
-#     print(
-#         "CROSS-ECHO GEOMETRY VERIFICATION"
-#     )
+#         failed_subjects.append(
+#             subject
+#         )
 
-#     print(
-#         "-" * 70
-#     )
+#         continue
 
-
-#     reference_positions = None
-
-
-#     geometry_failed = False
-
-
-#     for echo_number in echo_numbers:
-
-#         group = echo_groups[
-#             echo_number
-#         ]
-
-
-#         # --------------------------------------------------------
-#         # Verify all slices have required geometry
-#         # --------------------------------------------------------
-
-#         for ds in group:
-
-#             required_tags = [
-#                 "ImagePositionPatient",
-#                 "ImageOrientationPatient",
-#                 "PixelSpacing"
-#             ]
-
-
-#             for tag in required_tags:
-
-#                 if not hasattr(
-#                     ds,
-#                     tag
-#                 ):
-
-#                     print(
-#                         f"ERROR: Echo {echo_number} "
-#                         f"is missing {tag}."
-#                     )
-
-#                     geometry_failed = True
-
-#                     break
-
-
-#             if geometry_failed:
-
-#                 break
-
-
-#         if geometry_failed:
-
-#             break
-
-
-#         # --------------------------------------------------------
-#         # Verify slice positions
-#         # --------------------------------------------------------
-
-#         positions = []
-
-
-#         for ds in group:
-
-#             position = np.asarray(
+#     reference_positions = [
+#         tuple(
+#             np.round(
 #                 ds.ImagePositionPatient,
-#                 dtype=np.float64
+#                 5,
 #             )
-
-
-#             positions.append(
-#                 position
-#             )
-
-
-#         # Sort by spatial position
-#         sorted_positions = sorted(
-#             positions,
-#             key=lambda position:
-#                 float(
-#                     np.dot(
-#                         position,
-#                         slice_direction
-#                     )
-#                 )
 #         )
+#         for ds in reference_ordered
+#     ]
 
-
-#         sorted_positions = np.asarray(
-#             sorted_positions,
-#             dtype=np.float64
-#         )
-
-
-#         # --------------------------------------------------------
-#         # Verify unique spatial positions
-#         # --------------------------------------------------------
-
-#         rounded_positions = {
-#             tuple(
-#                 np.round(
-#                     position,
-#                     5
-#                 )
-#             )
-#             for position in sorted_positions
-#         }
-
-
-#         if len(
-#             rounded_positions
-#         ) != slices_per_echo:
-
-#             print(
-#                 f"ERROR: Echo {echo_number} "
-#                 "contains duplicate spatial positions."
-#             )
-
-#             geometry_failed = True
-
-#             break
-
-
-#         # --------------------------------------------------------
-#         # Compare geometry between echoes
-#         # --------------------------------------------------------
-
-#         if reference_positions is None:
-
-#             reference_positions = (
-#                 sorted_positions
-#             )
-
-#         else:
-
-#             if not np.allclose(
-#                 sorted_positions,
-#                 reference_positions,
-#                 atol=0.01
-#             ):
-
-#                 print(
-#                     f"ERROR: Echo {echo_number} "
-#                     "does not have the same spatial geometry "
-#                     "as Echo 1."
-#                 )
-
-#                 geometry_failed = True
-
-#                 break
-
-
-#     if geometry_failed:
-
-#         failed_subjects.append(
-#             subject
-#         )
-
-#         continue
-
-
-#     print(
-#         "Cross-echo spatial geometry: PASS"
+#     reference_position_set = set(
+#         reference_positions
 #     )
 
+#     # --------------------------------------------------------------
+#     # Process all echoes
+#     # --------------------------------------------------------------
 
-#     # ============================================================
-#     # PROCESS EACH ECHO
-#     # ============================================================
+#     subject_outputs = []
 
 #     subject_success = True
 
-#     subject_output_files = []
-
-
-#     for echo_number in echo_numbers:
-
-#         print(
-#             "\n" + "-" * 70
-#         )
+#     for echo in sorted(
+#         EXPECTED_ECHO_NUMBERS
+#     ):
 
 #         print(
-#             f"PROCESSING ECHO {echo_number}"
+#             "\nProcessing Echo",
+#             echo,
 #         )
 
-#         print(
-#             "-" * 70
-#         )
+#         try:
 
-
-#         group = echo_groups[
-#             echo_number
-#         ]
-
-
-#         echo_time = echo_times[
-#             echo_number
-#         ]
-
-
-#         # ========================================================
-#         # SORT DICOM SLICES SPATIALLY
-#         # ========================================================
-
-#         group = sorted(
-#             group,
-#             key=lambda ds:
-#                 spatial_coordinate(
-#                     ds,
-#                     slice_direction
-#                 )
-#         )
-
-
-#         # ========================================================
-#         # CALCULATE SLICE SPACING
-#         # ========================================================
-
-#         positions = np.asarray(
-#             [
-#                 ds.ImagePositionPatient
-#                 for ds in group
-#             ],
-#             dtype=np.float64
-#         )
-
-
-#         coordinates = np.asarray(
-#             [
-#                 np.dot(
-#                     position,
-#                     slice_direction
-#                 )
-#                 for position in positions
-#             ],
-#             dtype=np.float64
-#         )
-
-
-#         differences = np.diff(
-#             coordinates
-#         )
-
-
-#         if len(differences) == 0:
-
-#             print(
-#                 "ERROR: Cannot calculate slice spacing."
+#             (
+#                 volume,
+#                 ordered,
+#                 slice_spacing,
+#             ) = create_volume(
+#                 echo_groups[echo],
+#                 slice_direction,
 #             )
 
-#             subject_success = False
-
-#             break
-
-
-#         slice_spacing = float(
-#             np.median(
-#                 np.abs(
-#                     differences
-#                 )
-#             )
-#         )
-
-
-#         spacing_deviation = float(
-#             np.max(
-#                 np.abs(
-#                     np.abs(
-#                         differences
+#             positions = [
+#                 tuple(
+#                     np.round(
+#                         ds.ImagePositionPatient,
+#                         5,
 #                     )
-#                     -
-#                     slice_spacing
 #                 )
-#             )
-#         )
+#                 for ds in ordered
+#             ]
 
+#             if set(
+#                 positions
+#             ) != reference_position_set:
 
-#         print(
-#             "Echo time:",
-#             echo_time,
-#             "ms"
-#         )
-
-#         print(
-#             "Slices:",
-#             len(group)
-#         )
-
-#         print(
-#             "Calculated slice spacing:",
-#             slice_spacing,
-#             "mm"
-#         )
-
-#         print(
-#             "Maximum spacing deviation:",
-#             spacing_deviation,
-#             "mm"
-#         )
-
-
-#         if slice_spacing <= 0:
-
-#             print(
-#                 "ERROR: Invalid slice spacing."
-#             )
-
-#             subject_success = False
-
-#             break
-
-
-#         # --------------------------------------------------------
-#         # We allow a small tolerance for DICOM geometry.
-#         # --------------------------------------------------------
-
-#         if spacing_deviation > 0.05:
-
-#             print(
-#                 "ERROR: Slice spacing is inconsistent."
-#             )
-
-#             subject_success = False
-
-#             break
-
-
-#         # ========================================================
-#         # LOAD PIXELS
-#         # ========================================================
-
-#         slices = []
-
-
-#         for index, ds in enumerate(
-#             group,
-#             start=1
-#         ):
-
-#             try:
-
-#                 pixel_array = ds.pixel_array
-
-
-#             except Exception as e:
-
-#                 print(
-#                     "\nERROR reading pixel data:"
+#                 raise RuntimeError(
+#                     f"Echo {echo} spatial positions "
+#                     "do not match Echo 1."
 #                 )
 
-#                 print(
-#                     "Echo:",
-#                     echo_number
-#                 )
-
-#                 print(
-#                     "Slice:",
-#                     index
-#                 )
-
-#                 print(
-#                     "Reason:",
-#                     e
-#                 )
-
-#                 subject_success = False
-
-#                 break
-
-
-#             if pixel_array.shape != (
-#                 rows,
-#                 columns
+#             if not np.isclose(
+#                 slice_spacing,
+#                 reference_spacing,
+#                 atol=0.01,
 #             ):
 
-#                 print(
-#                     "ERROR: Unexpected pixel shape:"
+#                 raise RuntimeError(
+#                     f"Echo {echo} slice spacing "
+#                     "does not match Echo 1."
 #                 )
 
-#                 print(
-#                     pixel_array.shape
-#                 )
+#             # ------------------------------------------------------
+#             # Affine
+#             # ------------------------------------------------------
 
-#                 subject_success = False
-
-#                 break
-
-
-#             # ----------------------------------------------------
-#             # Apply DICOM rescale
-#             # ----------------------------------------------------
-
-#             slope = float(
-#                 getattr(
-#                     ds,
-#                     "RescaleSlope",
-#                     1.0
-#                 )
+#             affine = build_ras_affine(
+#                 ordered[0],
+#                 row_direction,
+#                 column_direction,
+#                 slice_direction,
+#                 pixel_spacing[0],
+#                 pixel_spacing[1],
+#                 slice_spacing,
 #             )
 
-
-#             intercept = float(
-#                 getattr(
-#                     ds,
-#                     "RescaleIntercept",
-#                     0.0
-#                 )
+#             output_path = (
+#                 expected_outputs[
+#                     echo - 1
+#                 ]
 #             )
 
-
-#             pixel_array = (
-#                 pixel_array.astype(
-#                     np.float32
-#                 )
-#                 * slope
-#                 + intercept
-#             )
-
-
-#             slices.append(
-#                 pixel_array
-#             )
-
-
-#         if not subject_success:
-
-#             break
-
-
-#         # ========================================================
-#         # CREATE 3-D VOLUME
-#         # ========================================================
-
-#         volume = np.stack(
-#             slices,
-#             axis=2
-#         )
-
-
-#         print(
-#             "Volume shape:",
-#             volume.shape
-#         )
-
-
-#         expected_shape = (
-#             rows,
-#             columns,
-#             slices_per_echo
-#         )
-
-
-#         if volume.shape != expected_shape:
-
-#             print(
-#                 "ERROR: Unexpected volume shape."
-#             )
-
-#             subject_success = False
-
-#             break
-
-
-#         # ========================================================
-#         # INTENSITY STATISTICS
-#         # ========================================================
-
-#         print(
-#             "\nIntensity statistics:"
-#         )
-
-
-#         print(
-#             "  Minimum:",
-#             float(
-#                 volume.min()
-#             )
-#         )
-
-
-#         print(
-#             "  Maximum:",
-#             float(
-#                 volume.max()
-#             )
-#         )
-
-
-#         print(
-#             "  Mean:",
-#             float(
-#                 volume.mean()
-#             )
-#         )
-
-
-#         print(
-#             "  Std:",
-#             float(
-#                 volume.std()
-#             )
-#         )
-
-
-#         nonzero = volume[
-#             volume != 0
-#         ]
-
-
-#         if len(nonzero) > 0:
-
-#             print(
-#                 "  Non-zero voxels:",
-#                 len(nonzero)
-#             )
-
-#             print(
-#                 "  Non-zero mean:",
-#                 float(
-#                     nonzero.mean()
-#                 )
-#             )
-
-#             print(
-#                 "  Non-zero std:",
-#                 float(
-#                     nonzero.std()
-#                 )
-#             )
-
-
-#         # ========================================================
-#         # CONSTRUCT CORRECT DICOM LPS AFFINE
-#         # ========================================================
-
-#         first_position = np.asarray(
-#             group[0].ImagePositionPatient,
-#             dtype=np.float64
-#         )
-
-
-#         # DICOM ImageOrientationPatient:
-#         #
-#         # orientation[:3]
-#         #     = direction of increasing columns
-#         #
-#         # orientation[3:]
-#         #     = direction of increasing rows
-#         #
-#         # Numpy pixel_array:
-#         #
-#         # axis 0 = rows
-#         # axis 1 = columns
-#         #
-#         # Therefore:
-#         #
-#         # NIfTI axis 0 = row direction
-#         # NIfTI axis 1 = column direction
-#         # NIfTI axis 2 = slice direction
-#         #
-#         # --------------------------------------------------------
-#         # This is deliberately kept explicit to avoid the
-#         # row/column swap present in the old script.
-#         # --------------------------------------------------------
-
-#         lps_affine = np.eye(
-#             4,
-#             dtype=np.float64
-#         )
-
-
-#         lps_affine[:3, 0] = (
-#             row_direction *
-#             row_spacing
-#         )
-
-
-#         lps_affine[:3, 1] = (
-#             column_direction *
-#             column_spacing
-#         )
-
-
-#         lps_affine[:3, 2] = (
-#             slice_direction *
-#             slice_spacing
-#         )
-
-
-#         lps_affine[:3, 3] = (
-#             first_position
-#         )
-
-
-#         # ========================================================
-#         # DICOM LPS -> NIFTI RAS
-#         # ========================================================
-
-#         lps_to_ras = np.diag(
-#             [
-#                 -1.0,
-#                 -1.0,
-#                  1.0,
-#                  1.0
-#             ]
-#         )
-
-
-#         ras_affine = (
-#             lps_to_ras
-#             @
-#             lps_affine
-#         )
-
-
-#         print(
-#             "\nNIfTI RAS affine:"
-#         )
-
-#         print(
-#             ras_affine
-#         )
-
-
-#         # ========================================================
-#         # CREATE NIFTI
-#         # ========================================================
-
-#         nii = nib.Nifti1Image(
-#             volume,
-#             ras_affine
-#         )
-
-
-#         # --------------------------------------------------------
-#         # Header
-#         # --------------------------------------------------------
-
-#         nii.header.set_xyzt_units(
-#             "mm"
-#         )
-
-
-#         nii.header["descrip"] = (
-#             f"COBRE 5-echo MPRAGE "
-#             f"Subject={subject} "
-#             f"Echo={echo_number} "
-#             f"TE={echo_time:.5f}ms"
-#         )
-
-
-#         # ========================================================
-#         # OUTPUT PATH
-#         # ========================================================
-
-#         output_path = os.path.join(
-#             OUTPUT_ROOT,
-#             f"{subject}_echo{echo_number}.nii.gz"
-#         )
-
-
-#         # --------------------------------------------------------
-#         # Never overwrite an existing file blindly.
-#         # --------------------------------------------------------
-
-#         if os.path.exists(
-#             output_path
-#         ):
-
-#             print(
-#                 "\nOutput already exists:"
-#             )
-
-#             print(
+#             # ------------------------------------------------------
+#             # Existing invalid output
+#             # ------------------------------------------------------
+
+#             if os.path.exists(
 #                 output_path
-#             )
+#             ):
 
-#             print(
-#                 "It will NOT be overwritten."
-#             )
-
-#             # Verify existing file instead.
-#             try:
-
-#                 existing = nib.load(
-#                     output_path
-#                 )
-
-#                 existing_data = existing.get_fdata(
-#                     dtype=np.float32
-#                 )
-
-
-#                 if (
-#                     existing.shape ==
-#                     volume.shape
-#                     and
-#                     np.all(
-#                         np.isfinite(
-#                             existing_data
-#                         )
-#                     )
+#                 if not verify_nifti(
+#                     output_path,
+#                     volume.shape,
 #                 ):
 
-#                     print(
-#                         "Existing file verification: PASS"
-#                     )
-
-#                     subject_output_files.append(
+#                     os.remove(
 #                         output_path
 #                     )
 
-#                     continue
+#             print(
+#                 "Saving:",
+#                 output_path,
+#             )
 
+#             save_and_verify(
+#                 volume,
+#                 affine,
+#                 output_path,
+#                 (
+#                     f"COBRE 5ECHO MPRAGE "
+#                     f"Subject={subject} "
+#                     f"Session={session} "
+#                     f"Echo={echo} "
+#                     f"TE={echo_times[echo]:.3f}ms"
+#                 ),
+#             )
 
-#                 else:
+#             subject_outputs.append(
+#                 output_path
+#             )
 
-#                     print(
-#                         "Existing file is invalid."
-#                     )
-
-#                     print(
-#                         "Manual review required."
-#                     )
-
-#                     subject_success = False
-
-#                     break
-
-
-#             except Exception as e:
-
-#                 print(
-#                     "Could not verify existing file:",
-#                     e
-#                 )
-
-#                 subject_success = False
-
-#                 break
-
-
-#         # ========================================================
-#         # SAVE NIFTI
-#         # ========================================================
-
-#         print(
-#             "\nSaving NIfTI:"
-#         )
-
-#         print(
-#             output_path
-#         )
-
-
-#         nib.save(
-#             nii,
-#             output_path
-#         )
-
-
-#         # ========================================================
-#         # RELOAD + VERIFY
-#         # ========================================================
-
-#         print(
-#             "\nReloading saved NIfTI..."
-#         )
-
-
-#         check = nib.load(
-#             output_path
-#         )
-
-
-#         check_data = check.get_fdata(
-#             dtype=np.float32
-#         )
-
-
-#         print(
-#             "Saved shape:",
-#             check.shape
-#         )
-
-
-#         print(
-#             "Saved voxel size:",
-#             check.header.get_zooms()[:3]
-#         )
-
-
-#         print(
-#             "Saved data type:",
-#             check.get_data_dtype()
-#         )
-
-
-#         # --------------------------------------------------------
-#         # Verify shape
-#         # --------------------------------------------------------
-
-#         if check.shape != volume.shape:
+#         except Exception as e:
 
 #             print(
-#                 "ERROR: Saved NIfTI shape mismatch."
+#                 f"ERROR processing Echo {echo}:",
+#                 e,
 #             )
 
 #             subject_success = False
 
 #             break
 
-
-#         # --------------------------------------------------------
-#         # Verify voxel size
-#         # --------------------------------------------------------
-
-#         voxel_size = check.header.get_zooms()[:3]
-
-
-#         expected_voxel_size = (
-#             row_spacing,
-#             column_spacing,
-#             slice_spacing
-#         )
-
-
-#         if not np.allclose(
-#             voxel_size,
-#             expected_voxel_size,
-#             atol=0.01
-#         ):
-
-#             print(
-#                 "ERROR: Saved NIfTI voxel size mismatch."
-#             )
-
-#             print(
-#                 "Expected:",
-#                 expected_voxel_size
-#             )
-
-#             print(
-#                 "Found:",
-#                 voxel_size
-#             )
-
-#             subject_success = False
-
-#             break
-
-
-#         # --------------------------------------------------------
-#         # Verify finite values
-#         # --------------------------------------------------------
-
-#         if not np.all(
-#             np.isfinite(
-#                 check_data
-#             )
-#         ):
-
-#             print(
-#                 "ERROR: Saved NIfTI contains NaN/Inf."
-#             )
-
-#             subject_success = False
-
-#             break
-
-
-#         # --------------------------------------------------------
-#         # Verify voxel count
-#         # --------------------------------------------------------
-
-#         expected_voxels = int(
-#             np.prod(
-#                 volume.shape
-#             )
-#         )
-
-
-#         actual_voxels = int(
-#             np.prod(
-#                 check.shape
-#             )
-#         )
-
-
-#         if (
-#             actual_voxels !=
-#             expected_voxels
-#         ):
-
-#             print(
-#                 "ERROR: Voxel count mismatch."
-#             )
-
-#             subject_success = False
-
-#             break
-
-
-#         # --------------------------------------------------------
-#         # Verify finite affine
-#         # --------------------------------------------------------
-
-#         if not np.all(
-#             np.isfinite(
-#                 check.affine
-#             )
-#         ):
-
-#             print(
-#                 "ERROR: NIfTI affine contains "
-#                 "NaN/Inf."
-#             )
-
-#             subject_success = False
-
-#             break
-
-
-#         print(
-#             "\nEcho",
-#             echo_number,
-#             "conversion verification: PASSED"
-#         )
-
-
-#         subject_output_files.append(
-#             output_path
-#         )
-
-
-#     # ============================================================
-#     # SUBJECT FINAL STATUS
-#     # ============================================================
+#     # --------------------------------------------------------------
+#     # Remove partial outputs on failure
+#     # --------------------------------------------------------------
 
 #     if not subject_success:
 
 #         print(
-#             "\nSTATUS: FAILED"
+#             "\n5-ECHO conversion FAILED."
 #         )
 
-
-#         # Remove only files created by this current incomplete
-#         # subject conversion.
-#         #
-#         # We do NOT touch unrelated existing processed files.
-
-#         for path in subject_output_files:
+#         for path in subject_outputs:
 
 #             try:
 
@@ -3642,19 +4196,9 @@
 #                         path
 #                     )
 
-#                     print(
-#                         "Removed incomplete output:",
-#                         os.path.basename(path)
-#                     )
+#             except Exception:
 
-#             except Exception as e:
-
-#                 print(
-#                     "WARNING: Could not remove incomplete output:",
-#                     path,
-#                     e
-#                 )
-
+#                 pass
 
 #         failed_subjects.append(
 #             subject
@@ -3662,17 +4206,16 @@
 
 #         continue
 
-
-#     # ============================================================
-#     # VERIFY ALL FIVE OUTPUTS
-#     # ============================================================
+#     # --------------------------------------------------------------
+#     # Final verification
+#     # --------------------------------------------------------------
 
 #     if len(
-#         subject_output_files
+#         subject_outputs
 #     ) != 5:
 
 #         print(
-#             "\nERROR: Expected five output NIfTIs."
+#             "ERROR: Expected five echo outputs."
 #         )
 
 #         failed_subjects.append(
@@ -3681,75 +4224,22 @@
 
 #         continue
 
+#     final_ok = all(
+#         verify_nifti(
+#             path,
+#             (
+#                 EXPECTED_ROWS,
+#                 EXPECTED_COLUMNS,
+#                 EXPECTED_SLICES,
+#             ),
+#         )
+#         for path in subject_outputs
+#     )
 
-#     # ------------------------------------------------------------
-#     # Final file verification
-#     # ------------------------------------------------------------
-
-#     all_outputs_valid = True
-
-
-#     for path in subject_output_files:
-
-#         if not os.path.exists(
-#             path
-#         ):
-
-#             print(
-#                 "Missing output:",
-#                 path
-#             )
-
-#             all_outputs_valid = False
-
-#             break
-
-
-#         try:
-
-#             img = nib.load(
-#                 path
-#             )
-
-
-#             data = img.get_fdata(
-#                 dtype=np.float32
-#             )
-
-
-#             if img.shape != (
-#                 rows,
-#                 columns,
-#                 slices_per_echo
-#             ):
-
-#                 all_outputs_valid = False
-
-#                 break
-
-
-#             if not np.all(
-#                 np.isfinite(
-#                     data
-#                 )
-#             ):
-
-#                 all_outputs_valid = False
-
-#                 break
-
-
-#         except Exception:
-
-#             all_outputs_valid = False
-
-#             break
-
-
-#     if not all_outputs_valid:
+#     if not final_ok:
 
 #         print(
-#             "\nERROR: Final subject verification failed."
+#             "ERROR: Final 5-ECHO verification failed."
 #         )
 
 #         failed_subjects.append(
@@ -3758,95 +4248,61 @@
 
 #         continue
 
-
 #     print(
-#         "\n" + "=" * 70
+#         "\n5-ECHO conversion: PASS"
 #     )
-
-#     print(
-#         f"SUBJECT {subject} COMPLETED SUCCESSFULLY"
-#     )
-
-#     print(
-#         "=" * 70
-#     )
-
-
-#     print(
-#         "Generated five echo volumes:"
-#     )
-
-
-#     for path in subject_output_files:
-
-#         print(
-#             "  ",
-#             os.path.basename(path)
-#         )
-
 
 #     successful_subjects.append(
 #         subject
 #     )
 
+#     total_outputs += 5
+#     total_5echo_outputs += 5
 
-#     total_echo_volumes += 5
 
-
-# # ================================================================
+# # ======================================================================
 # # FINAL SUMMARY
-# # ================================================================
+# # ======================================================================
 
 # print("\n" + "=" * 80)
-# print("MPRAGE 5-ECHO CONVERSION SUMMARY")
+# print("MPRAGE CONVERSION SUMMARY")
 # print("=" * 80)
 
-
 # print(
-#     "Total subjects detected:",
-#     len(subjects)
+#     "Selected subjects             :",
+#     len(selected_rows),
 # )
 
-
 # print(
-#     "Subjects with exactly one candidate:",
-#     len(candidates)
+#     "Successful subjects           :",
+#     len(successful_subjects),
 # )
 
-
 # print(
-#     "Subjects requiring review:",
-#     len(review_subjects)
+#     "Skipped subjects              :",
+#     len(skipped_subjects),
 # )
 
-
 # print(
-#     "Subjects successfully processed:",
-#     len(successful_subjects)
+#     "Failed subjects               :",
+#     len(failed_subjects),
 # )
 
-
 # print(
-#     "Subjects skipped:",
-#     len(skipped_subjects)
+#     "Total NIfTI outputs generated :",
+#     total_outputs,
 # )
 
-
 # print(
-#     "Subjects failed:",
-#     len(failed_subjects)
+#     "5-ECHO NIfTI outputs          :",
+#     total_5echo_outputs,
 # )
 
-
 # print(
-#     "Total echo volumes generated/verified:",
-#     total_echo_volumes
+#     "RMS NIfTI outputs             :",
+#     total_rms_outputs,
 # )
 
-
-# # ================================================================
-# # SUCCESSFUL
-# # ================================================================
 
 # if successful_subjects:
 
@@ -3858,13 +4314,9 @@
 
 #         print(
 #             "  ",
-#             subject
+#             subject,
 #         )
 
-
-# # ================================================================
-# # SKIPPED
-# # ================================================================
 
 # if skipped_subjects:
 
@@ -3876,31 +4328,9 @@
 
 #         print(
 #             "  ",
-#             subject
+#             subject,
 #         )
 
-
-# # ================================================================
-# # REVIEW
-# # ================================================================
-
-# if review_subjects:
-
-#     print(
-#         "\nSubjects requiring manual review:"
-#     )
-
-#     for subject in review_subjects:
-
-#         print(
-#             "  ",
-#             subject
-#         )
-
-
-# # ================================================================
-# # FAILED
-# # ================================================================
 
 # if failed_subjects:
 
@@ -3912,219 +4342,96 @@
 
 #         print(
 #             "  ",
-#             subject
+#             subject,
 #         )
 
 
-# # ================================================================
-# # OUTPUT CHECK
-# # ================================================================
-
 # print(
-#     "\n" + "=" * 80
-# )
-
-# print(
-#     "CHECKING PROCESSED OUTPUT DIRECTORY"
-# )
-
-# print(
-#     "=" * 80
-# )
-
-
-# all_output_files = sorted(
-#     glob.glob(
-#         os.path.join(
-#             OUTPUT_ROOT,
-#             "A*_echo*.nii.gz"
-#         )
-#     )
-# )
-
-
-# print(
-#     "Echo NIfTI files currently present:",
-#     len(all_output_files)
-# )
-
-
-# for path in all_output_files:
-
-#     try:
-
-#         img = nib.load(
-#             path
-#         )
-
-#         print(
-#             f"  {os.path.basename(path)} "
-#             f"-> shape={img.shape}, "
-#             f"voxel_size={img.header.get_zooms()[:3]}"
-#         )
-
-#     except Exception as e:
-
-#         print(
-#             f"  {os.path.basename(path)} "
-#             f"-> ERROR: {e}"
-#         )
-
-
-# # ================================================================
-# # FINAL STATUS
-# # ================================================================
-
-# print(
-#     "\n" + "=" * 80
-# )
-
-
-# if failed_subjects:
-
-#     print(
-#         "STATUS: COMPLETED WITH FAILURES/REVIEW"
-#     )
-
-#     print(
-#         "Do NOT proceed to later preprocessing for failed "
-#         "or review subjects."
-#     )
-
-# else:
-
-#     print(
-#         "STATUS: MPRAGE 5-ECHO CONVERSION COMPLETED"
-#     )
-
-
-# print(
-#     "\nProcessed files are located ONLY under:"
+#     "\nOutput directory:"
 # )
 
 # print(
 #     OUTPUT_ROOT
 # )
 
-
 # print(
-#     "\nRaw DICOM input remains under:"
+#     "\nManifest used:"
 # )
 
 # print(
-#     INPUT_ROOT
-# )
-
-
-# print(
-#     "\nIMPORTANT:"
+#     MANIFEST_PATH
 # )
 
 # print(
-#     "No processed files were intentionally written "
-#     "to temp_folder."
+#     "\nRaw DICOM files were not modified."
 # )
 
 # print(
-#     "The five echo volumes remain separate."
+#     "RMS acquisitions remain single 3-D volumes."
 # )
 
 # print(
-#     "Do NOT run BET, intensity normalization, "
-#     "or MNI registration yet."
+#     "5-ECHO acquisitions remain five separate echoes."
 # )
 
-# print(
-#     "The next step after verification is "
-#     "echo comparison/quality inspection."
-# )
+# print("\n" + "=" * 80)
 
-# print(
-#     "=" * 80
-# )
+# if failed_subjects:
 
+#     print(
+#         "STATUS: CONVERSION COMPLETED WITH FAILURES"
+#     )
 
-# src\convert_mprage_5e.py
+# else:
+
+#     print(
+#         "STATUS: CONVERSION COMPLETED"
+#     )
+
+# print("=" * 80)
+
+# src/convert_mprage_5e.py
 
 """
 ======================================================================
-COBRE MPRAGE 5-ECHO DICOM -> NIFTI CONVERSION
+COBRE MPRAGE DICOM -> NIFTI CONVERSION
 ======================================================================
 
-Purpose
--------
-Convert ONLY the MPRAGE series selected by:
+Supports:
+    1. 5ECHO MPRAGE
+    2. RMS MPRAGE
 
-    src\check_mprage_sessions.py
-
-The selection manifest is:
-
-    processed_data\smri\mprage_selection\
-        mprage_selection_manifest.csv
-
-This script does NOT select sessions or MPRAGE series.
-
-Pipeline
---------
-    Raw COBRE DICOM
-          |
-          v
-    check_mprage_sessions.py
-          |
-          v
+The acquisition type is obtained from:
+    processed_data/smri/mprage_selection/
     mprage_selection_manifest.csv
-          |
-          v
-    THIS SCRIPT
-          |
-          v
-    5 separate NIfTI echoes
-          |
-          v
-    processed_data\smri\mprage_5e
 
-Important
----------
-- Generic: no hardcoded subject ID.
-- Generic: no hardcoded ZIP name.
-- Generic: no hardcoded session.
-- Generic: no hardcoded series number.
-- Uses the selection manifest.
-- Converts exactly ONE selected MPRAGE per subject.
-- Preserves all 5 echoes separately.
-- Does NOT average echoes.
-- Does NOT modify raw DICOM files.
-- Does NOT write processed files into temp_folder.
-- Existing valid NIfTI outputs are preserved.
-- Invalid/incomplete outputs are not silently accepted.
-- DICOM LPS -> NIfTI RAS affine is constructed explicitly.
+5ECHO:
+    960 DICOM files
+    5 echoes
+    192 slices per echo
 
-Expected data
--------------
-- Echoes 1,2,3,4,5
-- Complete DICOM series
-- Consistent geometry
-- 256 x 256 matrix
-- 192 slices per echo
-- 1 mm in-plane spacing
-- Valid ImagePositionPatient
-- Valid ImageOrientationPatient
-- Consistent spatial geometry across echoes
+    Output:
+        SUBJECT_echo1.nii.gz
+        SUBJECT_echo2.nii.gz
+        SUBJECT_echo3.nii.gz
+        SUBJECT_echo4.nii.gz
+        SUBJECT_echo5.nii.gz
 
-Usage
------
-Default:
+RMS:
+    192 DICOM files
+    single reconstructed structural volume
 
-    python src\convert_mprage_5e.py
+    Output:
+        SUBJECT_rms.nii.gz
 
-Custom manifest:
-
-    python src\convert_mprage_5e.py --manifest "path\to\manifest.csv"
-
-Custom output:
-
-    python src\convert_mprage_5e.py --output "path\to\output"
-
+Important:
+    - Exactly one selected acquisition per subject.
+    - No averaging of 5ECHO data.
+    - RMS is NOT duplicated into five echoes.
+    - Raw DICOM files are never modified.
+    - Existing valid outputs are preserved.
+    - Invalid/incomplete outputs are regenerated.
+    - DICOM LPS -> NIfTI RAS affine is constructed explicitly.
 ======================================================================
 """
 
@@ -4142,11 +4449,22 @@ import nibabel as nib
 # CONSTANTS
 # ======================================================================
 
-EXPECTED_ECHO_NUMBERS = {1, 2, 3, 4, 5}
-
 EXPECTED_ROWS = 256
 EXPECTED_COLUMNS = 256
-EXPECTED_SLICES_PER_ECHO = 192
+EXPECTED_SLICES = 192
+
+EXPECTED_5ECHO_FILES = 960
+EXPECTED_RMS_FILES = 192
+
+EXPECTED_ECHO_NUMBERS = {1, 2, 3, 4, 5}
+
+EXPECTED_ECHO_TIMES = {
+    1: 1.64,
+    2: 3.50,
+    3: 5.36,
+    4: 7.22,
+    5: 9.08,
+}
 
 EXPECTED_PIXEL_SPACING = 1.0
 
@@ -4155,13 +4473,13 @@ GEOMETRY_TOLERANCE = 0.01
 
 
 # ======================================================================
-# COMMAND-LINE ARGUMENTS
+# ARGUMENTS
 # ======================================================================
 
 parser = argparse.ArgumentParser(
     description=(
-        "Convert MPRAGE 5-echo DICOM series selected by "
-        "check_mprage_sessions.py into separate NIfTI volumes."
+        "Convert selected COBRE MPRAGE acquisitions "
+        "(5ECHO or RMS) to NIfTI."
     )
 )
 
@@ -4169,20 +4487,14 @@ parser.add_argument(
     "--manifest",
     type=str,
     default=None,
-    help=(
-        "Path to mprage_selection_manifest.csv. "
-        "If omitted, the standard project location is used."
-    ),
+    help="Path to mprage_selection_manifest.csv.",
 )
 
 parser.add_argument(
     "--output",
     type=str,
     default=None,
-    help=(
-        "Output directory for converted NIfTI files. "
-        "If omitted, processed_data/smri/mprage_5e is used."
-    ),
+    help="Output directory for NIfTI files.",
 )
 
 args = parser.parse_args()
@@ -4192,7 +4504,7 @@ args = parser.parse_args()
 # PATHS
 # ======================================================================
 
-if args.manifest is not None:
+if args.manifest:
 
     MANIFEST_PATH = os.path.abspath(
         args.manifest
@@ -4210,7 +4522,7 @@ else:
     )
 
 
-if args.output is not None:
+if args.output:
 
     OUTPUT_ROOT = os.path.abspath(
         args.output
@@ -4232,7 +4544,7 @@ else:
 # ======================================================================
 
 print("=" * 80)
-print("COBRE MPRAGE 5-ECHO DICOM -> NIFTI CONVERSION")
+print("COBRE MPRAGE DICOM -> NIFTI CONVERSION")
 print("=" * 80)
 
 print("\nSelection manifest:")
@@ -4243,10 +4555,12 @@ print(OUTPUT_ROOT)
 
 
 # ======================================================================
-# CHECK MANIFEST
+# MANIFEST CHECK
 # ======================================================================
 
-if not os.path.isfile(MANIFEST_PATH):
+if not os.path.isfile(
+    MANIFEST_PATH
+):
 
     raise FileNotFoundError(
         "\nSelection manifest not found:\n"
@@ -4256,13 +4570,8 @@ if not os.path.isfile(MANIFEST_PATH):
 
 
 # ======================================================================
-# LOAD SELECTION MANIFEST
+# LOAD MANIFEST
 # ======================================================================
-
-print("\n" + "=" * 80)
-print("LOADING MPRAGE SELECTION MANIFEST")
-print("=" * 80)
-
 
 selected_rows = []
 
@@ -4273,7 +4582,9 @@ with open(
     encoding="utf-8",
 ) as csv_file:
 
-    reader = csv.DictReader(csv_file)
+    reader = csv.DictReader(
+        csv_file
+    )
 
     required_columns = {
         "subject",
@@ -4281,72 +4592,81 @@ with open(
         "series",
         "series_path",
         "selection_status",
+        "acquisition_type",
     }
 
-    missing_columns = (
+    missing = (
         required_columns
         - set(reader.fieldnames or [])
     )
 
-    if missing_columns:
+    if missing:
 
         raise RuntimeError(
             "\nManifest is missing required columns:\n"
             + ", ".join(
-                sorted(missing_columns)
+                sorted(missing)
             )
         )
 
     for row in reader:
 
         if (
-            row.get("selection_status", "")
+            row.get(
+                "selection_status",
+                "",
+            )
             .strip()
             .upper()
             == "SELECTED"
         ):
 
-            selected_rows.append(row)
+            selected_rows.append(
+                row
+            )
 
 
 if not selected_rows:
 
     raise RuntimeError(
-        "\nNo SELECTED MPRAGE acquisitions were found "
+        "\nNo SELECTED acquisitions were found "
         "in the manifest."
     )
 
 
 # ======================================================================
-# ENSURE ONE SELECTION PER SUBJECT
+# ONE SELECTION PER SUBJECT
 # ======================================================================
 
 selected_by_subject = {}
 
 for row in selected_rows:
 
-    subject = row["subject"].strip()
+    subject = row[
+        "subject"
+    ].strip()
 
     if subject in selected_by_subject:
 
         raise RuntimeError(
-            "\nMore than one SELECTED MPRAGE was found "
-            f"for subject {subject}.\n\n"
-            "The selection manifest must contain exactly "
-            "one selected acquisition per subject."
+            "\nMore than one selected acquisition "
+            f"found for {subject}."
         )
 
-    selected_by_subject[subject] = row
+    selected_by_subject[
+        subject
+    ] = row
 
 
 selected_rows = sorted(
     selected_rows,
-    key=lambda row: row["subject"].strip(),
+    key=lambda row:
+        row["subject"].strip(),
 )
 
 
 print(
-    "\nSelected subjects:",
+    "\nSelected acquisitions:",
     len(selected_rows),
 )
 
@@ -4356,12 +4676,13 @@ for row in selected_rows:
     print(
         f"  {row['subject']} | "
         f"{row['session']} | "
+        f"{row['acquisition_type']} | "
         f"{row['series']}"
     )
 
 
 # ======================================================================
-# CREATE OUTPUT DIRECTORY
+# OUTPUT DIRECTORY
 # ======================================================================
 
 os.makedirs(
@@ -4374,34 +4695,57 @@ os.makedirs(
 # HELPER FUNCTIONS
 # ======================================================================
 
-def get_dicom_files(series_path):
+def get_dicom_files(
+    series_path,
+):
     """
-    Return all files directly inside a DICOM series directory.
-
-    DICOM files are not required to have a .dcm extension.
+    Return all direct files in a DICOM series.
     """
 
-    if not os.path.isdir(series_path):
+    if not os.path.isdir(
+        series_path
+    ):
 
         return []
 
     files = []
 
-    for name in os.listdir(series_path):
+    for name in os.listdir(
+        series_path
+    ):
 
         path = os.path.join(
             series_path,
             name,
         )
 
-        if os.path.isfile(path):
+        if os.path.isfile(
+            path
+        ):
 
-            files.append(path)
+            files.append(
+                path
+            )
 
     return sorted(files)
 
 
-def normalize_vector(vector):
+def read_dicom(
+    path,
+):
+    """
+    Read DICOM including pixel data.
+    """
+
+    return pydicom.dcmread(
+        path,
+        stop_before_pixels=False,
+    )
+
+
+def normalize_vector(
+    vector,
+):
     """
     Normalize a 3-D vector.
     """
@@ -4411,455 +4755,49 @@ def normalize_vector(vector):
         dtype=np.float64,
     )
 
-    norm = np.linalg.norm(vector)
+    norm = np.linalg.norm(
+        vector
+    )
 
-    if norm == 0:
+    if norm <= 0:
 
         raise RuntimeError(
-            "Encountered zero-length direction vector."
+            "Zero-length direction vector."
         )
 
     return vector / norm
 
 
-def spatial_coordinate(
+def get_orientation(
     ds,
-    slice_direction,
 ):
     """
-    Calculate scalar slice position along slice direction.
+    Get row, column and slice directions.
     """
-
-    position = np.asarray(
-        ds.ImagePositionPatient,
-        dtype=np.float64,
-    )
-
-    return float(
-        np.dot(
-            position,
-            slice_direction,
-        )
-    )
-
-
-def read_dicom(path):
-    """
-    Read a DICOM including pixel data.
-    """
-
-    return pydicom.dcmread(
-        path,
-        stop_before_pixels=False,
-    )
-
-
-def verify_existing_nifti(
-    path,
-    expected_shape,
-):
-    """
-    Verify an existing NIfTI before allowing it to be skipped.
-    """
-
-    try:
-
-        img = nib.load(path)
-
-        data = img.get_fdata(
-            dtype=np.float32
-        )
-
-        if img.shape != expected_shape:
-
-            return False
-
-        if not np.all(
-            np.isfinite(data)
-        ):
-
-            return False
-
-        if not np.all(
-            np.isfinite(img.affine)
-        ):
-
-            return False
-
-        voxel_size = img.header.get_zooms()[:3]
-
-        if not np.all(
-            np.isfinite(voxel_size)
-        ):
-
-            return False
-
-        return True
-
-    except Exception:
-
-        return False
-
-
-# ======================================================================
-# PROCESSING COUNTERS
-# ======================================================================
-
-successful_subjects = []
-skipped_subjects = []
-failed_subjects = []
-
-total_echo_volumes = 0
-
-
-# ======================================================================
-# PROCESS SELECTED SUBJECTS
-# ======================================================================
-
-print("\n" + "=" * 80)
-print("STARTING CONVERSION")
-print("=" * 80)
-
-
-for row in selected_rows:
-
-    subject = row["subject"].strip()
-    session = row["session"].strip()
-    series = row["series"].strip()
-
-    series_path = os.path.abspath(
-        row["series_path"].strip()
-    )
-
-    print("\n" + "=" * 80)
-    print(f"SUBJECT : {subject}")
-    print(f"SESSION : {session}")
-    print(f"SERIES  : {series}")
-    print("=" * 80)
-
-    print("\nSelected DICOM directory:")
-    print(series_path)
-
-    # ------------------------------------------------------------------
-    # Verify selected DICOM directory
-    # ------------------------------------------------------------------
-
-    if not os.path.isdir(series_path):
-
-        print(
-            "\nERROR: Selected DICOM directory does not exist."
-        )
-
-        failed_subjects.append(subject)
-
-        continue
-
-    dicom_files = get_dicom_files(
-        series_path
-    )
-
-    print(
-        "\nDICOM files found:",
-        len(dicom_files),
-    )
-
-    if not dicom_files:
-
-        print(
-            "ERROR: No DICOM files found."
-        )
-
-        failed_subjects.append(subject)
-
-        continue
-
-    # ==================================================================
-    # CHECK EXISTING OUTPUTS
-    # ==================================================================
-
-    expected_output_paths = [
-        os.path.join(
-            OUTPUT_ROOT,
-            f"{subject}_echo{echo}.nii.gz",
-        )
-        for echo in range(1, 6)
-    ]
-
-    all_existing = all(
-        os.path.exists(path)
-        for path in expected_output_paths
-    )
-
-    if all_existing:
-
-        print(
-            "\nAll five NIfTI outputs already exist."
-        )
-
-        existing_valid = all(
-            verify_existing_nifti(
-                path,
-                (
-                    EXPECTED_ROWS,
-                    EXPECTED_COLUMNS,
-                    EXPECTED_SLICES_PER_ECHO,
-                ),
-            )
-            for path in expected_output_paths
-        )
-
-        if existing_valid:
-
-            print(
-                "Existing outputs verified: PASS"
-            )
-
-            print(
-                "STATUS: SKIPPED"
-            )
-
-            skipped_subjects.append(
-                subject
-            )
-
-            total_echo_volumes += 5
-
-            continue
-
-        print(
-            "Existing outputs are invalid/incomplete."
-        )
-
-        print(
-            "They will be regenerated."
-        )
-
-    # ==================================================================
-    # READ DICOM FILES
-    # ==================================================================
-
-    print(
-        "\nReading DICOM files..."
-    )
-
-    datasets = []
-
-    read_failed = False
-
-    for index, path in enumerate(
-        dicom_files,
-        start=1,
-    ):
-
-        try:
-
-            ds = read_dicom(path)
-
-            datasets.append(ds)
-
-        except Exception as e:
-
-            print(
-                "\nERROR reading DICOM:"
-            )
-
-            print(path)
-
-            print(
-                "Reason:",
-                e,
-            )
-
-            read_failed = True
-
-            break
-
-        if index % 100 == 0:
-
-            print(
-                f"  Read {index}/{len(dicom_files)} files..."
-            )
-
-    if read_failed:
-
-        failed_subjects.append(subject)
-
-        continue
-
-    if not datasets:
-
-        print(
-            "ERROR: No DICOM datasets loaded."
-        )
-
-        failed_subjects.append(subject)
-
-        continue
-
-    print(
-        "All DICOM files loaded successfully."
-    )
-
-    # ==================================================================
-    # BASIC SERIES VALIDATION
-    # ==================================================================
-
-    print(
-        "\n" + "-" * 70
-    )
-
-    print(
-        "DICOM SERIES VERIFICATION"
-    )
-
-    print(
-        "-" * 70
-    )
-
-    series_uids = {
-        str(
-            getattr(
-                ds,
-                "SeriesInstanceUID",
-                "",
-            )
-        )
-        for ds in datasets
-    }
-
-    study_uids = {
-        str(
-            getattr(
-                ds,
-                "StudyInstanceUID",
-                "",
-            )
-        )
-        for ds in datasets
-    }
-
-    if len(series_uids) != 1:
-
-        print(
-            "ERROR: Multiple SeriesInstanceUID values."
-        )
-
-        failed_subjects.append(subject)
-
-        continue
-
-    if len(study_uids) != 1:
-
-        print(
-            "ERROR: Multiple StudyInstanceUID values."
-        )
-
-        failed_subjects.append(subject)
-
-        continue
-
-    print(
-        "Unique SeriesInstanceUID: 1"
-    )
-
-    print(
-        "Unique StudyInstanceUID : 1"
-    )
-
-    # ==================================================================
-    # MATRIX VALIDATION
-    # ==================================================================
-
-    rows_values = {
-        int(
-            getattr(
-                ds,
-                "Rows",
-            )
-        )
-        for ds in datasets
-    }
-
-    columns_values = {
-        int(
-            getattr(
-                ds,
-                "Columns",
-            )
-        )
-        for ds in datasets
-    }
-
-    print(
-        "\nRows values:",
-        rows_values,
-    )
-
-    print(
-        "Columns values:",
-        columns_values,
-    )
-
-    if rows_values != {
-        EXPECTED_ROWS
-    }:
-
-        print(
-            "ERROR: Expected 256 rows."
-        )
-
-        failed_subjects.append(subject)
-
-        continue
-
-    if columns_values != {
-        EXPECTED_COLUMNS
-    }:
-
-        print(
-            "ERROR: Expected 256 columns."
-        )
-
-        failed_subjects.append(subject)
-
-        continue
-
-    rows = EXPECTED_ROWS
-    columns = EXPECTED_COLUMNS
-
-    # ==================================================================
-    # ORIENTATION
-    # ==================================================================
-
-    first = datasets[0]
 
     if not hasattr(
-        first,
+        ds,
         "ImageOrientationPatient",
     ):
 
-        print(
-            "ERROR: ImageOrientationPatient missing."
+        raise RuntimeError(
+            "ImageOrientationPatient missing."
         )
 
-        failed_subjects.append(subject)
-
-        continue
-
     orientation = np.asarray(
-        first.ImageOrientationPatient,
+        ds.ImageOrientationPatient,
         dtype=np.float64,
     )
 
     if orientation.size != 6:
 
-        print(
-            "ERROR: Invalid ImageOrientationPatient."
+        raise RuntimeError(
+            "Invalid ImageOrientationPatient."
         )
 
-        failed_subjects.append(subject)
-
-        continue
+    # DICOM:
+    # first 3 = direction of increasing columns
+    # second 3 = direction of increasing rows
 
     column_direction = normalize_vector(
         orientation[:3]
@@ -4876,318 +4814,1330 @@ for row in selected_rows:
         )
     )
 
-    # ==================================================================
-    # PIXEL SPACING
-    # ==================================================================
+    return (
+        row_direction,
+        column_direction,
+        slice_direction,
+    )
 
-    if not hasattr(
-        first,
-        "PixelSpacing",
-    ):
 
-        print(
-            "ERROR: PixelSpacing missing."
-        )
+def get_slice_coordinate(
+    ds,
+    slice_direction,
+):
+    """
+    Scalar spatial coordinate used for slice sorting.
+    """
 
-        failed_subjects.append(subject)
-
-        continue
-
-    pixel_spacing = np.asarray(
-        first.PixelSpacing,
+    position = np.asarray(
+        ds.ImagePositionPatient,
         dtype=np.float64,
     )
 
-    if pixel_spacing.size != 2:
+    return float(
+        np.dot(
+            position,
+            slice_direction,
+        )
+    )
 
-        print(
-            "ERROR: Invalid PixelSpacing."
+
+def verify_nifti(
+    path,
+    expected_shape,
+):
+    """
+    Verify an existing NIfTI.
+    """
+
+    try:
+
+        image = nib.load(
+            path
         )
 
-        failed_subjects.append(subject)
-
-        continue
-
-    row_spacing = float(
-        pixel_spacing[0]
-    )
-
-    column_spacing = float(
-        pixel_spacing[1]
-    )
-
-    print(
-        "\nPixel spacing:",
-        row_spacing,
-        "x",
-        column_spacing,
-        "mm",
-    )
-
-    if not np.isclose(
-        row_spacing,
-        EXPECTED_PIXEL_SPACING,
-        atol=GEOMETRY_TOLERANCE,
-    ):
-
-        print(
-            "ERROR: Row spacing is not 1 mm."
+        data = image.get_fdata(
+            dtype=np.float32
         )
 
-        failed_subjects.append(subject)
+        if image.shape != expected_shape:
 
-        continue
+            return False
 
-    if not np.isclose(
-        column_spacing,
-        EXPECTED_PIXEL_SPACING,
-        atol=GEOMETRY_TOLERANCE,
-    ):
+        if not np.all(
+            np.isfinite(data)
+        ):
 
-        print(
-            "ERROR: Column spacing is not 1 mm."
+            return False
+
+        if not np.all(
+            np.isfinite(
+                image.affine
+            )
+        ):
+
+            return False
+
+        voxel_sizes = (
+            image.header
+            .get_zooms()[:3]
         )
 
-        failed_subjects.append(subject)
+        if not np.all(
+            np.isfinite(
+                voxel_sizes
+            )
+        ):
 
-        continue
+            return False
 
-    # ==================================================================
-    # GROUP BY ECHO
-    # ==================================================================
+        return True
 
-    print(
-        "\n" + "-" * 70
-    )
+    except Exception:
 
-    print(
-        "GROUPING DICOM FILES BY ECHO"
-    )
+        return False
 
-    print(
-        "-" * 70
-    )
 
-    echo_groups = defaultdict(list)
+def check_geometry(
+    datasets,
+):
+    """
+    Validate common geometry and return
+    orientation information.
+    """
 
-    echo_group_failed = False
+    if not datasets:
+
+        raise RuntimeError(
+            "No DICOM datasets."
+        )
+
+    first = datasets[0]
+
+    rows = {
+        int(
+            getattr(
+                ds,
+                "Rows",
+            )
+        )
+        for ds in datasets
+    }
+
+    columns = {
+        int(
+            getattr(
+                ds,
+                "Columns",
+            )
+        )
+        for ds in datasets
+    }
+
+    if rows != {
+        EXPECTED_ROWS
+    }:
+
+        raise RuntimeError(
+            f"Invalid Rows values: {rows}"
+        )
+
+    if columns != {
+        EXPECTED_COLUMNS
+    }:
+
+        raise RuntimeError(
+            f"Invalid Columns values: {columns}"
+        )
+
+    # --------------------------------------------------------------
+    # Pixel spacing
+    # --------------------------------------------------------------
+
+    spacings = set()
 
     for ds in datasets:
 
         if not hasattr(
             ds,
-            "EchoNumbers",
+            "PixelSpacing",
         ):
 
-            print(
-                "ERROR: EchoNumbers missing."
+            raise RuntimeError(
+                "PixelSpacing missing."
             )
 
-            echo_group_failed = True
+        spacing = ds.PixelSpacing
 
-            break
+        if len(spacing) != 2:
+
+            raise RuntimeError(
+                "Invalid PixelSpacing."
+            )
+
+        spacings.add(
+            (
+                round(
+                    float(spacing[0]),
+                    6,
+                ),
+                round(
+                    float(spacing[1]),
+                    6,
+                ),
+            )
+        )
+
+    if len(spacings) != 1:
+
+        raise RuntimeError(
+            "Inconsistent PixelSpacing."
+        )
+
+    spacing = next(
+        iter(spacings)
+    )
+
+    if not np.allclose(
+        spacing,
+        (1.0, 1.0),
+        atol=GEOMETRY_TOLERANCE,
+    ):
+
+        raise RuntimeError(
+            f"Expected 1x1 mm spacing, found {spacing}."
+        )
+
+    # --------------------------------------------------------------
+    # Slice thickness
+    # --------------------------------------------------------------
+
+    thicknesses = set()
+
+    for ds in datasets:
+
+        if not hasattr(
+            ds,
+            "SliceThickness",
+        ):
+
+            raise RuntimeError(
+                "SliceThickness missing."
+            )
+
+        thicknesses.add(
+            round(
+                float(
+                    ds.SliceThickness
+                ),
+                6,
+            )
+        )
+
+    if len(thicknesses) != 1:
+
+        raise RuntimeError(
+            "Inconsistent SliceThickness."
+        )
+
+    thickness = next(
+        iter(thicknesses)
+    )
+
+    if not np.isclose(
+        thickness,
+        1.0,
+        atol=GEOMETRY_TOLERANCE,
+    ):
+
+        raise RuntimeError(
+            f"Expected 1 mm slice thickness, "
+            f"found {thickness}."
+        )
+
+    # --------------------------------------------------------------
+    # Orientation consistency
+    # --------------------------------------------------------------
+
+    orientations = set()
+
+    for ds in datasets:
+
+        if not hasattr(
+            ds,
+            "ImageOrientationPatient",
+        ):
+
+            raise RuntimeError(
+                "ImageOrientationPatient missing."
+            )
+
+        orientation = tuple(
+            round(
+                float(x),
+                6,
+            )
+            for x in ds.ImageOrientationPatient
+        )
+
+        orientations.add(
+            orientation
+        )
+
+    if len(orientations) != 1:
+
+        raise RuntimeError(
+            "Inconsistent ImageOrientationPatient."
+        )
+
+    row_direction, column_direction, slice_direction = (
+        get_orientation(first)
+    )
+
+    return (
+        row_direction,
+        column_direction,
+        slice_direction,
+        spacing,
+        thickness,
+    )
+
+
+def calculate_slice_spacing(
+    datasets,
+    slice_direction,
+):
+    """
+    Calculate and validate inter-slice spacing.
+    """
+
+    coordinates = np.asarray(
+        [
+            get_slice_coordinate(
+                ds,
+                slice_direction,
+            )
+            for ds in datasets
+        ],
+        dtype=np.float64,
+    )
+
+    coordinates = np.sort(
+        coordinates
+    )
+
+    differences = np.diff(
+        coordinates
+    )
+
+    if len(differences) == 0:
+
+        raise RuntimeError(
+            "Unable to calculate slice spacing."
+        )
+
+    spacing = float(
+        np.median(
+            np.abs(
+                differences
+            )
+        )
+    )
+
+    deviation = float(
+        np.max(
+            np.abs(
+                np.abs(
+                    differences
+                )
+                - spacing
+            )
+        )
+    )
+
+    if spacing <= 0:
+
+        raise RuntimeError(
+            "Invalid slice spacing."
+        )
+
+    if deviation > SLICE_SPACING_TOLERANCE:
+
+        raise RuntimeError(
+            f"Inconsistent slice spacing. "
+            f"Median={spacing:.4f} mm, "
+            f"max deviation={deviation:.4f} mm."
+        )
+
+    return spacing
+
+
+def build_ras_affine(
+    first_ds,
+    row_direction,
+    column_direction,
+    slice_direction,
+    row_spacing,
+    column_spacing,
+    slice_spacing,
+):
+    """
+    Construct DICOM LPS -> NIfTI RAS affine.
+
+    Numpy volume axes:
+        axis 0 = rows
+        axis 1 = columns
+        axis 2 = slices
+    """
+
+    position = np.asarray(
+        first_ds.ImagePositionPatient,
+        dtype=np.float64,
+    )
+
+    lps_affine = np.eye(
+        4,
+        dtype=np.float64,
+    )
+
+    lps_affine[:3, 0] = (
+        row_direction
+        * row_spacing
+    )
+
+    lps_affine[:3, 1] = (
+        column_direction
+        * column_spacing
+    )
+
+    lps_affine[:3, 2] = (
+        slice_direction
+        * slice_spacing
+    )
+
+    lps_affine[:3, 3] = (
+        position
+    )
+
+    # DICOM LPS -> NIfTI RAS
+
+    lps_to_ras = np.diag(
+        [
+            -1.0,
+            -1.0,
+             1.0,
+             1.0,
+        ]
+    )
+
+    ras_affine = (
+        lps_to_ras
+        @
+        lps_affine
+    )
+
+    if not np.all(
+        np.isfinite(
+            ras_affine
+        )
+    ):
+
+        raise RuntimeError(
+            "Generated affine contains NaN/Inf."
+        )
+
+    return ras_affine
+
+
+def create_volume(
+    datasets,
+    slice_direction,
+):
+    """
+    Sort DICOM slices spatially and create
+    one 3-D volume.
+    """
+
+    ordered = sorted(
+        datasets,
+        key=lambda ds:
+            get_slice_coordinate(
+                ds,
+                slice_direction,
+            ),
+    )
+
+    positions = [
+        np.asarray(
+            ds.ImagePositionPatient,
+            dtype=np.float64,
+        )
+        for ds in ordered
+    ]
+
+    rounded_positions = {
+        tuple(
+            np.round(
+                position,
+                5,
+            )
+        )
+        for position in positions
+    }
+
+    if len(rounded_positions) != len(
+        ordered
+    ):
+
+        raise RuntimeError(
+            "Duplicate slice positions detected."
+        )
+
+    spacing = calculate_slice_spacing(
+        ordered,
+        slice_direction,
+    )
+
+    slices = []
+
+    for index, ds in enumerate(
+        ordered,
+        start=1,
+    ):
 
         try:
 
-            echo_number = int(
-                ds.EchoNumbers
+            pixels = ds.pixel_array
+
+        except Exception as e:
+
+            raise RuntimeError(
+                f"Pixel data failed at slice "
+                f"{index}: {e}"
             )
 
-        except Exception:
+        if pixels.shape != (
+            EXPECTED_ROWS,
+            EXPECTED_COLUMNS,
+        ):
+
+            raise RuntimeError(
+                f"Unexpected pixel shape at "
+                f"slice {index}: {pixels.shape}"
+            )
+
+        slope = float(
+            getattr(
+                ds,
+                "RescaleSlope",
+                1.0,
+            )
+        )
+
+        intercept = float(
+            getattr(
+                ds,
+                "RescaleIntercept",
+                0.0,
+            )
+        )
+
+        pixels = (
+            pixels.astype(
+                np.float32
+            )
+            * slope
+            + intercept
+        )
+
+        if not np.all(
+            np.isfinite(
+                pixels
+            )
+        ):
+
+            raise RuntimeError(
+                f"NaN/Inf detected at slice {index}."
+            )
+
+        slices.append(
+            pixels
+        )
+
+    volume = np.stack(
+        slices,
+        axis=2,
+    )
+
+    if volume.shape != (
+        EXPECTED_ROWS,
+        EXPECTED_COLUMNS,
+        EXPECTED_SLICES,
+    ):
+
+        raise RuntimeError(
+            f"Unexpected volume shape: "
+            f"{volume.shape}"
+        )
+
+    return (
+        volume,
+        ordered,
+        spacing,
+    )
+
+
+def save_and_verify(
+    volume,
+    affine,
+    output_path,
+    description,
+):
+    """
+    Save NIfTI and verify after reload.
+    """
+
+    image = nib.Nifti1Image(
+        volume,
+        affine,
+    )
+
+    image.header.set_xyzt_units(
+        "mm"
+    )
+
+    image.header["descrip"] = (
+        description
+    )
+
+    nib.save(
+        image,
+        output_path,
+    )
+
+    if not verify_nifti(
+        output_path,
+        volume.shape,
+    ):
+
+        raise RuntimeError(
+            f"Saved NIfTI failed verification: "
+            f"{output_path}"
+        )
+
+    check = nib.load(
+        output_path
+    )
+
+    voxel_sizes = (
+        check.header
+        .get_zooms()[:3]
+    )
+
+    if not np.all(
+        np.isfinite(
+            voxel_sizes
+        )
+    ):
+
+        raise RuntimeError(
+            "Saved NIfTI has invalid voxel sizes."
+        )
+
+    print(
+        "Saved NIfTI verification: PASS"
+    )
+
+    print(
+        "  Shape:",
+        check.shape,
+    )
+
+    print(
+        "  Voxel size:",
+        voxel_sizes,
+    )
+
+
+# ======================================================================
+# PROCESSING COUNTERS
+# ======================================================================
+
+successful_subjects = []
+skipped_subjects = []
+failed_subjects = []
+
+total_outputs = 0
+total_5echo_outputs = 0
+total_rms_outputs = 0
+
+
+# ======================================================================
+# PROCESS SUBJECTS
+# ======================================================================
+
+print("\n" + "=" * 80)
+print("STARTING CONVERSION")
+print("=" * 80)
+
+
+for row in selected_rows:
+
+    subject = row[
+        "subject"
+    ].strip()
+
+    session = row[
+        "session"
+    ].strip()
+
+    series = row[
+        "series"
+    ].strip()
+
+    acquisition_type = (
+        row[
+            "acquisition_type"
+        ]
+        .strip()
+        .upper()
+    )
+
+    series_path = os.path.abspath(
+        row[
+            "series_path"
+        ].strip()
+    )
+
+    print("\n" + "=" * 80)
+    print(f"SUBJECT : {subject}")
+    print(f"SESSION : {session}")
+    print(f"TYPE    : {acquisition_type}")
+    print(f"SERIES  : {series}")
+    print("=" * 80)
+
+    if acquisition_type not in {
+        "5ECHO",
+        "RMS",
+    }:
+
+        print(
+            "ERROR: Unsupported acquisition type:",
+            acquisition_type,
+        )
+
+        failed_subjects.append(
+            subject
+        )
+
+        continue
+
+    if not os.path.isdir(
+        series_path
+    ):
+
+        print(
+            "ERROR: Selected DICOM directory does not exist."
+        )
+
+        failed_subjects.append(
+            subject
+        )
+
+        continue
+
+    dicom_files = get_dicom_files(
+        series_path
+    )
+
+    print(
+        "\nDICOM files found:",
+        len(dicom_files),
+    )
+
+    expected_files = (
+        EXPECTED_5ECHO_FILES
+        if acquisition_type == "5ECHO"
+        else EXPECTED_RMS_FILES
+    )
+
+    if len(dicom_files) != expected_files:
+
+        print(
+            "ERROR: Expected",
+            expected_files,
+            "files but found",
+            len(dicom_files),
+        )
+
+        failed_subjects.append(
+            subject
+        )
+
+        continue
+
+    # ==================================================================
+    # DETERMINE EXPECTED OUTPUTS
+    # ==================================================================
+
+    if acquisition_type == "5ECHO":
+
+        expected_outputs = [
+            os.path.join(
+                OUTPUT_ROOT,
+                f"{subject}_echo{echo}.nii.gz",
+            )
+            for echo in range(
+                1,
+                6,
+            )
+        ]
+
+    else:
+
+        expected_outputs = [
+            os.path.join(
+                OUTPUT_ROOT,
+                f"{subject}_rms.nii.gz",
+            )
+        ]
+
+    # ==================================================================
+    # EXISTING OUTPUT CHECK
+    # ==================================================================
+
+    if all(
+        os.path.exists(path)
+        for path in expected_outputs
+    ):
+
+        expected_shape = (
+            EXPECTED_ROWS,
+            EXPECTED_COLUMNS,
+            EXPECTED_SLICES,
+        )
+
+        if all(
+            verify_nifti(
+                path,
+                expected_shape,
+            )
+            for path in expected_outputs
+        ):
 
             print(
-                "ERROR: Invalid EchoNumbers value."
+                "\nExisting outputs verified: PASS"
             )
 
-            echo_group_failed = True
+            print(
+                "STATUS: SKIPPED"
+            )
 
-            break
+            skipped_subjects.append(
+                subject
+            )
 
-        echo_groups[
-            echo_number
-        ].append(ds)
+            total_outputs += len(
+                expected_outputs
+            )
 
-    if echo_group_failed:
+            if acquisition_type == "5ECHO":
 
-        failed_subjects.append(subject)
+                total_5echo_outputs += 5
+
+            else:
+
+                total_rms_outputs += 1
+
+            continue
+
+        print(
+            "\nExisting output(s) invalid."
+        )
+
+        print(
+            "They will be regenerated."
+        )
+
+    # ==================================================================
+    # READ DICOM
+    # ==================================================================
+
+    print(
+        "\nReading DICOM files..."
+    )
+
+    datasets = []
+
+    try:
+
+        for index, path in enumerate(
+            dicom_files,
+            start=1,
+        ):
+
+            ds = read_dicom(
+                path
+            )
+
+            datasets.append(
+                ds
+            )
+
+            if index % 100 == 0:
+
+                print(
+                    f"  Read {index}/{len(dicom_files)}..."
+                )
+
+    except Exception as e:
+
+        print(
+            "ERROR reading DICOM:",
+            e,
+        )
+
+        failed_subjects.append(
+            subject
+        )
 
         continue
 
-    found_echo_numbers = set(
-        echo_groups.keys()
+    print(
+        "All DICOM files loaded successfully."
+    )
+
+    # ==================================================================
+    # BASIC GEOMETRY
+    # ==================================================================
+
+    try:
+
+        (
+            row_direction,
+            column_direction,
+            slice_direction,
+            pixel_spacing,
+            slice_thickness,
+        ) = check_geometry(
+            datasets
+        )
+
+    except Exception as e:
+
+        print(
+            "ERROR in geometry validation:",
+            e,
+        )
+
+        failed_subjects.append(
+            subject
+        )
+
+        continue
+
+    print(
+        "\nGeometry verification: PASS"
     )
 
     print(
-        "Echo numbers:",
-        sorted(found_echo_numbers),
+        "  Matrix:",
+        EXPECTED_ROWS,
+        "x",
+        EXPECTED_COLUMNS,
     )
-
-    if (
-        found_echo_numbers
-        != EXPECTED_ECHO_NUMBERS
-    ):
-
-        print(
-            "ERROR: Expected exactly echoes 1-5."
-        )
-
-        failed_subjects.append(subject)
-
-        continue
-
-    # ==================================================================
-    # SLICE COUNT
-    # ==================================================================
-
-    echo_slice_counts = {
-        echo: len(
-            echo_groups[echo]
-        )
-        for echo in sorted(
-            EXPECTED_ECHO_NUMBERS
-        )
-    }
 
     print(
-        "Slices per echo:",
-        echo_slice_counts,
+        "  Pixel spacing:",
+        pixel_spacing,
+        "mm",
     )
 
-    if any(
-        count
-        != EXPECTED_SLICES_PER_ECHO
-        for count in echo_slice_counts.values()
-    ):
-
-        print(
-            "ERROR: Expected 192 slices per echo."
-        )
-
-        failed_subjects.append(subject)
-
-        continue
-
-    if len(datasets) != (
-        EXPECTED_SLICES_PER_ECHO * 5
-    ):
-
-        print(
-            "ERROR: Expected 960 DICOM files."
-        )
-
-        failed_subjects.append(subject)
-
-        continue
+    print(
+        "  Slice thickness:",
+        slice_thickness,
+        "mm",
+    )
 
     # ==================================================================
-    # ECHO TIME VALIDATION
+    # PROCESS RMS
     # ==================================================================
 
-    echo_times = {}
+    if acquisition_type == "RMS":
 
-    echo_time_failed = False
+        print(
+            "\n" + "-" * 70
+        )
+
+        print(
+            "RMS CONVERSION"
+        )
+
+        print(
+            "-" * 70
+        )
+
+        try:
+
+            echo_numbers = {
+                int(
+                    getattr(
+                        ds,
+                        "EchoNumbers",
+                    )
+                )
+                for ds in datasets
+            }
+
+            if echo_numbers != {1}:
+
+                raise RuntimeError(
+                    f"RMS expected EchoNumber=1, "
+                    f"found {echo_numbers}"
+                )
+
+            echo_times = [
+                float(
+                    getattr(
+                        ds,
+                        "EchoTime",
+                    )
+                )
+                for ds in datasets
+            ]
+
+            if not np.allclose(
+                echo_times,
+                1.64,
+                atol=0.15,
+            ):
+
+                raise RuntimeError(
+                    "RMS EchoTime is not approximately 1.64 ms."
+                )
+
+            # ----------------------------------------------------------
+            # Create volume
+            # ----------------------------------------------------------
+
+            (
+                volume,
+                ordered,
+                slice_spacing,
+            ) = create_volume(
+                datasets,
+                slice_direction,
+            )
+
+            print(
+                "Volume shape:",
+                volume.shape,
+            )
+
+            print(
+                "Slice spacing:",
+                slice_spacing,
+                "mm",
+            )
+
+            print(
+                "Intensity min:",
+                float(volume.min()),
+            )
+
+            print(
+                "Intensity max:",
+                float(volume.max()),
+            )
+
+            print(
+                "Intensity mean:",
+                float(volume.mean()),
+            )
+
+            print(
+                "Intensity std:",
+                float(volume.std()),
+            )
+
+            # ----------------------------------------------------------
+            # Affine
+            # ----------------------------------------------------------
+
+            affine = build_ras_affine(
+                ordered[0],
+                row_direction,
+                column_direction,
+                slice_direction,
+                pixel_spacing[0],
+                pixel_spacing[1],
+                slice_spacing,
+            )
+
+            output_path = expected_outputs[0]
+
+            # ----------------------------------------------------------
+            # Remove invalid existing output
+            # ----------------------------------------------------------
+
+            if os.path.exists(
+                output_path
+            ):
+
+                if not verify_nifti(
+                    output_path,
+                    volume.shape,
+                ):
+
+                    os.remove(
+                        output_path
+                    )
+
+            # ----------------------------------------------------------
+            # Save
+            # ----------------------------------------------------------
+
+            print(
+                "\nSaving:",
+                output_path,
+            )
+
+            save_and_verify(
+                volume,
+                affine,
+                output_path,
+                (
+                    f"COBRE RMS MPRAGE "
+                    f"Subject={subject} "
+                    f"Session={session} "
+                    f"TE=1.64ms"
+                ),
+            )
+
+            print(
+                "\nRMS conversion: PASS"
+            )
+
+            successful_subjects.append(
+                subject
+            )
+
+            total_outputs += 1
+            total_rms_outputs += 1
+
+            continue
+
+        except Exception as e:
+
+            print(
+                "\nRMS conversion FAILED:"
+            )
+
+            print(
+                e
+            )
+
+            failed_subjects.append(
+                subject
+            )
+
+            continue
+
+    # ==================================================================
+    # PROCESS 5-ECHO
+    # ==================================================================
 
     print(
         "\n" + "-" * 70
     )
 
     print(
-        "ECHO TIME VERIFICATION"
+        "5-ECHO CONVERSION"
     )
 
     print(
         "-" * 70
     )
 
-    for echo_number in sorted(
+    # --------------------------------------------------------------
+    # Group by echo
+    # --------------------------------------------------------------
+
+    echo_groups = defaultdict(
+        list
+    )
+
+    try:
+
+        for ds in datasets:
+
+            echo = int(
+                getattr(
+                    ds,
+                    "EchoNumbers",
+                )
+            )
+
+            if echo not in (
+                EXPECTED_ECHO_NUMBERS
+            ):
+
+                raise RuntimeError(
+                    f"Unexpected EchoNumber: {echo}"
+                )
+
+            echo_groups[
+                echo
+            ].append(
+                ds
+            )
+
+    except Exception as e:
+
+        print(
+            "ERROR grouping echoes:",
+            e,
+        )
+
+        failed_subjects.append(
+            subject
+        )
+
+        continue
+
+    if set(
+        echo_groups.keys()
+    ) != EXPECTED_ECHO_NUMBERS:
+
+        print(
+            "ERROR: Echo numbers are not exactly 1-5."
+        )
+
+        failed_subjects.append(
+            subject
+        )
+
+        continue
+
+    # --------------------------------------------------------------
+    # Validate each echo
+    # --------------------------------------------------------------
+
+    echo_times = {}
+
+    echo_validation_failed = False
+
+    for echo in sorted(
         EXPECTED_ECHO_NUMBERS
     ):
 
+        group = echo_groups[
+            echo
+        ]
+
+        if len(group) != EXPECTED_SLICES:
+
+            print(
+                f"ERROR: Echo {echo} contains "
+                f"{len(group)} slices."
+            )
+
+            echo_validation_failed = True
+
+            break
+
         values = []
 
-        for ds in echo_groups[
-            echo_number
-        ]:
-
-            if not hasattr(
-                ds,
-                "EchoTime",
-            ):
-
-                print(
-                    f"ERROR: Echo {echo_number} "
-                    "has no EchoTime."
-                )
-
-                echo_time_failed = True
-
-                break
+        for ds in group:
 
             try:
 
                 values.append(
-                    float(ds.EchoTime)
+                    float(
+                        ds.EchoTime
+                    )
                 )
 
             except Exception:
 
                 print(
-                    f"ERROR: Echo {echo_number} "
-                    "contains invalid EchoTime."
+                    f"ERROR: Echo {echo} "
+                    "has invalid EchoTime."
                 )
 
-                echo_time_failed = True
+                echo_validation_failed = True
 
                 break
 
-        if echo_time_failed:
+        if echo_validation_failed:
 
             break
 
-        rounded_values = {
-            round(
-                value,
-                5,
+        te = float(
+            np.median(
+                values
             )
-            for value in values
-        }
+        )
 
-        if len(rounded_values) != 1:
+        expected_te = (
+            EXPECTED_ECHO_TIMES[
+                echo
+            ]
+        )
+
+        if not np.allclose(
+            values,
+            te,
+            atol=0.15,
+        ):
 
             print(
-                f"ERROR: Echo {echo_number} "
-                "has inconsistent EchoTime values."
+                f"ERROR: Echo {echo} "
+                "has inconsistent TE."
             )
+
+            echo_validation_failed = True
+
+            break
+
+        if abs(
+            te
+            - expected_te
+        ) > 0.15:
 
             print(
-                "Values:",
-                sorted(rounded_values),
+                f"ERROR: Echo {echo} "
+                f"TE={te:.3f} ms; "
+                f"expected {expected_te:.3f} ms."
             )
 
-            echo_time_failed = True
+            echo_validation_failed = True
 
             break
 
         echo_times[
-            echo_number
-        ] = float(
-            next(
-                iter(rounded_values)
-            )
-        )
+            echo
+        ] = te
 
         print(
-            f"Echo {echo_number}: "
-            f"TE={echo_times[echo_number]:.5f} ms"
+            f"Echo {echo}: "
+            f"{len(group)} slices, "
+            f"TE={te:.3f} ms"
         )
 
-    if echo_time_failed:
+    if echo_validation_failed:
 
-        failed_subjects.append(subject)
+        failed_subjects.append(
+            subject
+        )
 
         continue
 
-    te_values = [
+    # --------------------------------------------------------------
+    # TE ordering
+    # --------------------------------------------------------------
+
+    tes = [
         echo_times[echo]
         for echo in sorted(
             EXPECTED_ECHO_NUMBERS
@@ -5195,675 +6145,185 @@ for row in selected_rows:
     ]
 
     if not all(
-        te_values[i]
-        <
-        te_values[i + 1]
+        tes[i] < tes[i + 1]
         for i in range(
-            len(te_values) - 1
+            len(tes) - 1
         )
     ):
 
         print(
-            "ERROR: Echo times are not strictly increasing."
+            "ERROR: Echo times are not increasing."
         )
 
-        failed_subjects.append(subject)
+        failed_subjects.append(
+            subject
+        )
 
         continue
 
-    # ==================================================================
-    # CROSS-ECHO GEOMETRY VALIDATION
-    # ==================================================================
+    # --------------------------------------------------------------
+    # Reference geometry = Echo 1
+    # --------------------------------------------------------------
 
-    print(
-        "\n" + "-" * 70
-    )
+    try:
 
-    print(
-        "CROSS-ECHO GEOMETRY VERIFICATION"
-    )
+        (
+            reference_volume,
+            reference_ordered,
+            reference_spacing,
+        ) = create_volume(
+            echo_groups[1],
+            slice_direction,
+        )
 
-    print(
-        "-" * 70
-    )
+    except Exception as e:
 
-    reference_positions = None
+        print(
+            "ERROR processing Echo 1:",
+            e,
+        )
 
-    geometry_failed = False
+        failed_subjects.append(
+            subject
+        )
 
-    for echo_number in sorted(
-        EXPECTED_ECHO_NUMBERS
-    ):
+        continue
 
-        group = echo_groups[
-            echo_number
-        ]
-
-        positions = []
-
-        for ds in group:
-
-            required_tags = [
-                "ImagePositionPatient",
-                "ImageOrientationPatient",
-                "PixelSpacing",
-            ]
-
-            for tag in required_tags:
-
-                if not hasattr(
-                    ds,
-                    tag,
-                ):
-
-                    print(
-                        f"ERROR: Echo {echo_number} "
-                        f"missing {tag}."
-                    )
-
-                    geometry_failed = True
-
-                    break
-
-            if geometry_failed:
-
-                break
-
-            position = np.asarray(
+    reference_positions = [
+        tuple(
+            np.round(
                 ds.ImagePositionPatient,
-                dtype=np.float64,
+                5,
             )
-
-            if position.size != 3:
-
-                print(
-                    f"ERROR: Echo {echo_number} "
-                    "has invalid ImagePositionPatient."
-                )
-
-                geometry_failed = True
-
-                break
-
-            positions.append(position)
-
-        if geometry_failed:
-
-            break
-
-        # --------------------------------------------------------------
-        # Sort spatially
-        # --------------------------------------------------------------
-
-        positions = sorted(
-            positions,
-            key=lambda position: float(
-                np.dot(
-                    position,
-                    slice_direction,
-                )
-            ),
         )
+        for ds in reference_ordered
+    ]
 
-        positions = np.asarray(
-            positions,
-            dtype=np.float64,
-        )
-
-        # --------------------------------------------------------------
-        # Check duplicate slice positions
-        # --------------------------------------------------------------
-
-        rounded_positions = {
-            tuple(
-                np.round(
-                    position,
-                    5,
-                )
-            )
-            for position in positions
-        }
-
-        if len(rounded_positions) != (
-            EXPECTED_SLICES_PER_ECHO
-        ):
-
-            print(
-                f"ERROR: Echo {echo_number} "
-                "contains duplicate slice positions."
-            )
-
-            geometry_failed = True
-
-            break
-
-        # --------------------------------------------------------------
-        # Cross-echo comparison
-        # --------------------------------------------------------------
-
-        if reference_positions is None:
-
-            reference_positions = positions
-
-        else:
-
-            if not np.allclose(
-                positions,
-                reference_positions,
-                atol=GEOMETRY_TOLERANCE,
-            ):
-
-                print(
-                    f"ERROR: Echo {echo_number} "
-                    "does not match Echo 1 spatial geometry."
-                )
-
-                geometry_failed = True
-
-                break
-
-    if geometry_failed:
-
-        failed_subjects.append(subject)
-
-        continue
-
-    print(
-        "Cross-echo spatial geometry: PASS"
+    reference_position_set = set(
+        reference_positions
     )
 
-    # ==================================================================
-    # PROCESS ECHOES
-    # ==================================================================
+    # --------------------------------------------------------------
+    # Process all echoes
+    # --------------------------------------------------------------
+
+    subject_outputs = []
 
     subject_success = True
 
-    subject_output_files = []
-
-    for echo_number in sorted(
+    for echo in sorted(
         EXPECTED_ECHO_NUMBERS
     ):
 
         print(
-            "\n" + "-" * 70
+            "\nProcessing Echo",
+            echo,
         )
 
-        print(
-            f"PROCESSING ECHO {echo_number}"
-        )
+        try:
 
-        print(
-            "-" * 70
-        )
-
-        group = sorted(
-            echo_groups[echo_number],
-            key=lambda ds: spatial_coordinate(
-                ds,
+            (
+                volume,
+                ordered,
+                slice_spacing,
+            ) = create_volume(
+                echo_groups[echo],
                 slice_direction,
-            ),
-        )
-
-        # --------------------------------------------------------------
-        # Calculate slice spacing
-        # --------------------------------------------------------------
-
-        positions = np.asarray(
-            [
-                ds.ImagePositionPatient
-                for ds in group
-            ],
-            dtype=np.float64,
-        )
-
-        coordinates = np.asarray(
-            [
-                np.dot(
-                    position,
-                    slice_direction,
-                )
-                for position in positions
-            ],
-            dtype=np.float64,
-        )
-
-        differences = np.diff(
-            coordinates
-        )
-
-        if len(differences) == 0:
-
-            print(
-                "ERROR: Cannot calculate slice spacing."
             )
 
-            subject_success = False
-
-            break
-
-        slice_spacing = float(
-            np.median(
-                np.abs(
-                    differences
-                )
-            )
-        )
-
-        spacing_deviation = float(
-            np.max(
-                np.abs(
-                    np.abs(
-                        differences
+            positions = [
+                tuple(
+                    np.round(
+                        ds.ImagePositionPatient,
+                        5,
                     )
-                    - slice_spacing
                 )
-            )
-        )
-
-        print(
-            "Calculated slice spacing:",
-            slice_spacing,
-            "mm",
-        )
-
-        print(
-            "Maximum spacing deviation:",
-            spacing_deviation,
-            "mm",
-        )
-
-        if slice_spacing <= 0:
-
-            print(
-                "ERROR: Invalid slice spacing."
-            )
-
-            subject_success = False
-
-            break
-
-        if (
-            spacing_deviation
-            > SLICE_SPACING_TOLERANCE
-        ):
-
-            print(
-                "ERROR: Slice spacing is inconsistent."
-            )
-
-            subject_success = False
-
-            break
-
-        # --------------------------------------------------------------
-        # Load pixels
-        # --------------------------------------------------------------
-
-        slices = []
-
-        for index, ds in enumerate(
-            group,
-            start=1,
-        ):
-
-            try:
-
-                pixel_array = ds.pixel_array
-
-            except Exception as e:
-
-                print(
-                    "\nERROR reading pixel data:"
-                )
-
-                print(
-                    "Echo:",
-                    echo_number,
-                )
-
-                print(
-                    "Slice:",
-                    index,
-                )
-
-                print(
-                    "Reason:",
-                    e,
-                )
-
-                subject_success = False
-
-                break
-
-            if pixel_array.shape != (
-                rows,
-                columns,
-            ):
-
-                print(
-                    "ERROR: Unexpected pixel shape:",
-                    pixel_array.shape,
-                )
-
-                subject_success = False
-
-                break
-
-            # ----------------------------------------------------------
-            # DICOM rescale
-            # ----------------------------------------------------------
-
-            slope = float(
-                getattr(
-                    ds,
-                    "RescaleSlope",
-                    1.0,
-                )
-            )
-
-            intercept = float(
-                getattr(
-                    ds,
-                    "RescaleIntercept",
-                    0.0,
-                )
-            )
-
-            pixel_array = (
-                pixel_array.astype(
-                    np.float32
-                )
-                * slope
-                + intercept
-            )
-
-            if not np.all(
-                np.isfinite(pixel_array)
-            ):
-
-                print(
-                    "ERROR: Pixel data contains NaN/Inf."
-                )
-
-                subject_success = False
-
-                break
-
-            slices.append(
-                pixel_array
-            )
-
-        if not subject_success:
-
-            break
-
-        # --------------------------------------------------------------
-        # Create 3-D volume
-        # --------------------------------------------------------------
-
-        volume = np.stack(
-            slices,
-            axis=2,
-        )
-
-        expected_shape = (
-            rows,
-            columns,
-            EXPECTED_SLICES_PER_ECHO,
-        )
-
-        if volume.shape != expected_shape:
-
-            print(
-                "ERROR: Unexpected volume shape:",
-                volume.shape,
-            )
-
-            subject_success = False
-
-            break
-
-        print(
-            "Volume shape:",
-            volume.shape,
-        )
-
-        print(
-            "Echo time:",
-            echo_times[echo_number],
-            "ms",
-        )
-
-        print(
-            "Intensity min:",
-            float(volume.min()),
-        )
-
-        print(
-            "Intensity max:",
-            float(volume.max()),
-        )
-
-        print(
-            "Intensity mean:",
-            float(volume.mean()),
-        )
-
-        print(
-            "Intensity std:",
-            float(volume.std()),
-        )
-
-        # ==================================================================
-        # DICOM LPS -> NIFTI RAS AFFINE
-        # ==================================================================
-
-        first_position = np.asarray(
-            group[0].ImagePositionPatient,
-            dtype=np.float64,
-        )
-
-        lps_affine = np.eye(
-            4,
-            dtype=np.float64,
-        )
-
-        # Pixel array:
-        #   axis 0 = rows
-        #   axis 1 = columns
-        #   axis 2 = slices
-        #
-        # DICOM:
-        #   ImageOrientationPatient[:3]
-        #       = direction of increasing columns
-        #
-        #   ImageOrientationPatient[3:]
-        #       = direction of increasing rows
-        #
-        # Therefore the affine for the numpy volume is:
-        #   axis 0 -> row direction
-        #   axis 1 -> column direction
-        #   axis 2 -> slice direction
-
-        lps_affine[:3, 0] = (
-            row_direction
-            * row_spacing
-        )
-
-        lps_affine[:3, 1] = (
-            column_direction
-            * column_spacing
-        )
-
-        lps_affine[:3, 2] = (
-            slice_direction
-            * slice_spacing
-        )
-
-        lps_affine[:3, 3] = (
-            first_position
-        )
-
-        # DICOM LPS -> NIfTI RAS
-
-        lps_to_ras = np.diag(
-            [
-                -1.0,
-                -1.0,
-                 1.0,
-                 1.0,
+                for ds in ordered
             ]
-        )
 
-        ras_affine = (
-            lps_to_ras
-            @
-            lps_affine
-        )
+            if set(
+                positions
+            ) != reference_position_set:
 
-        if not np.all(
-            np.isfinite(ras_affine)
-        ):
+                raise RuntimeError(
+                    f"Echo {echo} spatial positions "
+                    "do not match Echo 1."
+                )
 
-            print(
-                "ERROR: NIfTI affine contains NaN/Inf."
-            )
-
-            subject_success = False
-
-            break
-
-        # ==================================================================
-        # CREATE NIFTI
-        # ==================================================================
-
-        nii = nib.Nifti1Image(
-            volume,
-            ras_affine,
-        )
-
-        nii.header.set_xyzt_units(
-            "mm"
-        )
-
-        nii.header["descrip"] = (
-            f"COBRE 5-echo MPRAGE "
-            f"Subject={subject} "
-            f"Session={session} "
-            f"Echo={echo_number} "
-            f"TE={echo_times[echo_number]:.5f}ms"
-        )
-
-        output_path = os.path.join(
-            OUTPUT_ROOT,
-            f"{subject}_echo{echo_number}.nii.gz",
-        )
-
-        # ==================================================================
-        # EXISTING INDIVIDUAL OUTPUT
-        # ==================================================================
-
-        if os.path.exists(
-            output_path
-        ):
-
-            print(
-                "\nOutput already exists:"
-            )
-
-            print(
-                output_path
-            )
-
-            if verify_existing_nifti(
-                output_path,
-                volume.shape,
+            if not np.isclose(
+                slice_spacing,
+                reference_spacing,
+                atol=0.01,
             ):
 
-                print(
-                    "Existing file verification: PASS"
+                raise RuntimeError(
+                    f"Echo {echo} slice spacing "
+                    "does not match Echo 1."
                 )
 
-                subject_output_files.append(
-                    output_path
-                )
+            # ------------------------------------------------------
+            # Affine
+            # ------------------------------------------------------
 
-                continue
-
-            print(
-                "Existing file is invalid."
+            affine = build_ras_affine(
+                ordered[0],
+                row_direction,
+                column_direction,
+                slice_direction,
+                pixel_spacing[0],
+                pixel_spacing[1],
+                slice_spacing,
             )
 
-            print(
-                "It will be replaced."
+            output_path = (
+                expected_outputs[
+                    echo - 1
+                ]
             )
 
-            try:
+            # ------------------------------------------------------
+            # Existing invalid output
+            # ------------------------------------------------------
 
-                os.remove(
-                    output_path
-                )
+            if os.path.exists(
+                output_path
+            ):
 
-            except Exception as e:
+                if not verify_nifti(
+                    output_path,
+                    volume.shape,
+                ):
 
-                print(
-                    "ERROR: Could not remove invalid "
-                    "existing output:",
-                    e,
-                )
+                    os.remove(
+                        output_path
+                    )
 
-                subject_success = False
-
-                break
-
-        # ==================================================================
-        # SAVE
-        # ==================================================================
-
-        print(
-            "\nSaving NIfTI:"
-        )
-
-        print(
-            output_path
-        )
-
-        try:
-
-            nib.save(
-                nii,
+            print(
+                "Saving:",
                 output_path,
             )
 
-        except Exception as e:
-
-            print(
-                "ERROR saving NIfTI:",
-                e,
+            save_and_verify(
+                volume,
+                affine,
+                output_path,
+                (
+                    f"COBRE 5ECHO MPRAGE "
+                    f"Subject={subject} "
+                    f"Session={session} "
+                    f"Echo={echo} "
+                    f"TE={echo_times[echo]:.3f}ms"
+                ),
             )
 
-            subject_success = False
-
-            break
-
-        # ==================================================================
-        # RELOAD + VERIFY
-        # ==================================================================
-
-        try:
-
-            check = nib.load(
+            subject_outputs.append(
                 output_path
             )
 
-            check_data = check.get_fdata(
-                dtype=np.float32
-            )
-
         except Exception as e:
 
             print(
-                "ERROR reloading saved NIfTI:",
+                f"ERROR processing Echo {echo}:",
                 e,
             )
 
@@ -5871,138 +6331,31 @@ for row in selected_rows:
 
             break
 
-        if check.shape != volume.shape:
-
-            print(
-                "ERROR: Saved NIfTI shape mismatch."
-            )
-
-            subject_success = False
-
-            break
-
-        voxel_size = (
-            check.header
-            .get_zooms()[:3]
-        )
-
-        expected_voxel_size = (
-            row_spacing,
-            column_spacing,
-            slice_spacing,
-        )
-
-        if not np.allclose(
-            voxel_size,
-            expected_voxel_size,
-            atol=0.01,
-        ):
-
-            print(
-                "ERROR: Saved NIfTI voxel size mismatch."
-            )
-
-            print(
-                "Expected:",
-                expected_voxel_size,
-            )
-
-            print(
-                "Found:",
-                voxel_size,
-            )
-
-            subject_success = False
-
-            break
-
-        if not np.all(
-            np.isfinite(check_data)
-        ):
-
-            print(
-                "ERROR: Saved NIfTI contains NaN/Inf."
-            )
-
-            subject_success = False
-
-            break
-
-        if not np.all(
-            np.isfinite(check.affine)
-        ):
-
-            print(
-                "ERROR: Saved NIfTI affine contains NaN/Inf."
-            )
-
-            subject_success = False
-
-            break
-
-        actual_voxels = int(
-            np.prod(
-                check.shape
-            )
-        )
-
-        expected_voxels = int(
-            np.prod(
-                volume.shape
-            )
-        )
-
-        if actual_voxels != expected_voxels:
-
-            print(
-                "ERROR: Voxel count mismatch."
-            )
-
-            subject_success = False
-
-            break
-
-        print(
-            f"Echo {echo_number} conversion verification: PASS"
-        )
-
-        subject_output_files.append(
-            output_path
-        )
-
-    # ==================================================================
-    # SUBJECT FAILURE
-    # ==================================================================
+    # --------------------------------------------------------------
+    # Remove partial outputs on failure
+    # --------------------------------------------------------------
 
     if not subject_success:
 
         print(
-            "\nSTATUS: FAILED"
+            "\n5-ECHO conversion FAILED."
         )
 
-        # Remove only outputs created/accepted during this subject
-        # conversion. Unrelated subjects are never touched.
-
-        for path in subject_output_files:
+        for path in subject_outputs:
 
             try:
 
-                if os.path.exists(path):
+                if os.path.exists(
+                    path
+                ):
 
-                    os.remove(path)
-
-                    print(
-                        "Removed incomplete output:",
-                        os.path.basename(path),
+                    os.remove(
+                        path
                     )
 
-            except Exception as e:
+            except Exception:
 
-                print(
-                    "WARNING: Could not remove incomplete output:",
-                    path,
-                    e,
-                )
+                pass
 
         failed_subjects.append(
             subject
@@ -6010,14 +6363,16 @@ for row in selected_rows:
 
         continue
 
-    # ==================================================================
-    # FINAL SUBJECT VERIFICATION
-    # ==================================================================
+    # --------------------------------------------------------------
+    # Final verification
+    # --------------------------------------------------------------
 
-    if len(subject_output_files) != 5:
+    if len(
+        subject_outputs
+    ) != 5:
 
         print(
-            "\nERROR: Expected exactly five output NIfTIs."
+            "ERROR: Expected five echo outputs."
         )
 
         failed_subjects.append(
@@ -6026,29 +6381,23 @@ for row in selected_rows:
 
         continue
 
-    final_valid = True
-
-    for path in subject_output_files:
-
-        if not verify_existing_nifti(
+    final_ok = all(
+        verify_nifti(
             path,
             (
                 EXPECTED_ROWS,
                 EXPECTED_COLUMNS,
-                EXPECTED_SLICES_PER_ECHO,
+                EXPECTED_SLICES,
             ),
-        ):
+        )
+        for path in subject_outputs
+    )
 
-            print(
-                "ERROR: Final output verification failed:",
-                path,
-            )
+    if not final_ok:
 
-            final_valid = False
-
-            break
-
-    if not final_valid:
+        print(
+            "ERROR: Final 5-ECHO verification failed."
+        )
 
         failed_subjects.append(
             subject
@@ -6056,34 +6405,16 @@ for row in selected_rows:
 
         continue
 
-    # ==================================================================
-    # SUCCESS
-    # ==================================================================
-
     print(
-        "\n" + "=" * 70
+        "\n5-ECHO conversion: PASS"
     )
-
-    print(
-        f"SUBJECT {subject} COMPLETED SUCCESSFULLY"
-    )
-
-    print(
-        "=" * 70
-    )
-
-    for path in subject_output_files:
-
-        print(
-            "  ",
-            os.path.basename(path),
-        )
 
     successful_subjects.append(
         subject
     )
 
-    total_echo_volumes += 5
+    total_outputs += 5
+    total_5echo_outputs += 5
 
 
 # ======================================================================
@@ -6091,38 +6422,44 @@ for row in selected_rows:
 # ======================================================================
 
 print("\n" + "=" * 80)
-print("MPRAGE 5-ECHO CONVERSION SUMMARY")
+print("MPRAGE CONVERSION SUMMARY")
 print("=" * 80)
 
 print(
-    "Subjects selected in manifest :",
+    "Selected subjects             :",
     len(selected_rows),
 )
 
 print(
-    "Subjects successfully processed:",
+    "Successful subjects           :",
     len(successful_subjects),
 )
 
 print(
-    "Subjects skipped              :",
+    "Skipped subjects              :",
     len(skipped_subjects),
 )
 
 print(
-    "Subjects failed               :",
+    "Failed subjects               :",
     len(failed_subjects),
 )
 
 print(
-    "Total echo volumes verified   :",
-    total_echo_volumes,
+    "Total NIfTI outputs generated :",
+    total_outputs,
 )
 
+print(
+    "5-ECHO NIfTI outputs          :",
+    total_5echo_outputs,
+)
 
-# ======================================================================
-# SUCCESSFUL SUBJECTS
-# ======================================================================
+print(
+    "RMS NIfTI outputs             :",
+    total_rms_outputs,
+)
+
 
 if successful_subjects:
 
@@ -6138,10 +6475,6 @@ if successful_subjects:
         )
 
 
-# ======================================================================
-# SKIPPED SUBJECTS
-# ======================================================================
-
 if skipped_subjects:
 
     print(
@@ -6155,10 +6488,6 @@ if skipped_subjects:
             subject,
         )
 
-
-# ======================================================================
-# FAILED SUBJECTS
-# ======================================================================
 
 if failed_subjects:
 
@@ -6174,85 +6503,8 @@ if failed_subjects:
         )
 
 
-# ======================================================================
-# OUTPUT DIRECTORY CHECK
-# ======================================================================
-
 print(
-    "\n" + "=" * 80
-)
-
-print(
-    "CHECKING CONVERTED OUTPUTS"
-)
-
-print(
-    "=" * 80
-)
-
-
-output_files = sorted(
-    [
-        os.path.join(
-            OUTPUT_ROOT,
-            name,
-        )
-        for name in os.listdir(
-            OUTPUT_ROOT
-        )
-        if name.endswith(
-            ".nii.gz"
-        )
-        and "_echo" in name
-    ]
-)
-
-
-print(
-    "NIfTI echo files currently present:",
-    len(output_files),
-)
-
-
-# ======================================================================
-# FINAL STATUS
-# ======================================================================
-
-print(
-    "\n" + "=" * 80
-)
-
-if failed_subjects:
-
-    print(
-        "STATUS: CONVERSION COMPLETED WITH FAILURES"
-    )
-
-    print(
-        "Do NOT proceed to later preprocessing "
-        "for failed subjects."
-    )
-
-else:
-
-    print(
-        "STATUS: MPRAGE 5-ECHO CONVERSION COMPLETED"
-    )
-
-print(
-    "=" * 80
-)
-
-print(
-    "\nSelection manifest used:"
-)
-
-print(
-    MANIFEST_PATH
-)
-
-print(
-    "\nProcessed NIfTI files are located under:"
+    "\nOutput directory:"
 )
 
 print(
@@ -6260,18 +6512,37 @@ print(
 )
 
 print(
+    "\nManifest used:"
+)
+
+print(
+    MANIFEST_PATH
+)
+
+print(
     "\nRaw DICOM files were not modified."
 )
 
 print(
-    "All five echoes remain separate."
+    "RMS acquisitions remain single 3-D volumes."
 )
 
 print(
-    "Do NOT start later preprocessing until "
-    "conversion QC is verified."
+    "5-ECHO acquisitions remain five separate echoes."
 )
 
-print(
-    "=" * 80
-)
+print("\n" + "=" * 80)
+
+if failed_subjects:
+
+    print(
+        "STATUS: CONVERSION COMPLETED WITH FAILURES"
+    )
+
+else:
+
+    print(
+        "STATUS: CONVERSION COMPLETED"
+    )
+
+print("=" * 80)
